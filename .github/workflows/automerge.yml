@@ -10,22 +10,27 @@ name: automerge
 # Workflows is needed to merge a pull request that changes .github/workflows). It cannot use the built-in GITHUB_TOKEN, because a merge made with
 # that token starts no workflows on main, so main's checks and deploys would never run.
 #
-# pull_request_target runs this file as it is on main and never checks out the pull request's code, so a branch
-# cannot change what the bot does. Pull requests from forks are ignored.
+# Stage 1 (automerge-signal.yml) runs on the pull request with no secrets and only marks that a label or the draft
+# state changed. This stage is a workflow_run, so GitHub runs it as it is on main (pull_request_target is blocked on
+# public repositories by default). It never checks out the pull request's code and takes nothing from stage 1 except
+# which pull request to look at: labels, draft state and head come from the API. Pull requests from forks are ignored.
 on:
-  pull_request_target:
-    types: [labeled, unlabeled, ready_for_review]
+  workflow_run:
+    workflows: [automerge-signal]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: automerge-${{ github.event.pull_request.number }}
+  group: automerge-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
 
 jobs:
   automerge:
     # Only main's copy, only same-repository pull requests, and only in the environment `automerge`, whose secret
-    # the owner limits to main (SEC-040). Which label and action matter is decided in the step below.
-    if: github.ref == 'refs/heads/main' && github.event.pull_request.head.repo.full_name == github.repository
+    # the owner limits to main (as in workday-data-map, SEC-040).
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     environment: automerge
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -34,42 +39,42 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           REPO: ${{ github.repository }}
-          ACTION: ${{ github.event.action }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          NODE_ID: ${{ github.event.pull_request.node_id }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          LABEL: ${{ github.event.label.name }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          REPO_ID: ${{ github.event.repository.id }}
+          SIGNAL_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          case "$ACTION" in
-            labeled|unlabeled) [ "$LABEL" = automerge ] || { echo "Label $LABEL is not automerge: nothing to do."; exit 0; } ;;
-            ready_for_review) [[ ",$LABELS," == *,automerge,* ]] || { echo "No automerge label: nothing to do."; exit 0; } ;;
-          esac
           if [ -z "$GH_TOKEN" ]; then
             echo "::error title=automerge::Secret AUTOMERGE_TOKEN is not set in the environment automerge, so nothing was merged. See the comment at the top of .github/workflows/automerge.yml."
             exit 1
           fi
-          if [ "$ACTION" = unlabeled ]; then
+          NUMBER=$(jq -r --argjson id "$REPO_ID" '[.[] | select(.base.repo.id == $id)][0].number // empty' <<<"$PRS")
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "No pull request in this repository for $SIGNAL_SHA: nothing to do."; exit 0; }
+          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
+          # Every field non-empty ("-"), so read cannot shift one into the next (a tab is whitespace to IFS).
+          read -r STATE DRAFT HEAD_SHA NODE_ID HEAD_REPO LABELLED < <(jq -r '[.state, .draft, .head.sha, .node_id,
+            .head.repo.full_name, ([.labels[].name] | index("automerge") != null)] | map(if . == null then "-" else tostring end) | @tsv' <<<"$pr")
+          [ "$STATE" = open ] && [ "$HEAD_REPO" = "$REPO" ] || { echo "#$NUMBER is $STATE or from a fork: nothing to do."; exit 0; }
+          if [ "$LABELLED" != true ]; then
             armed=$(gh api graphql -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { autoMergeRequest { enabledAt } } } }' \
                       -f id="$NODE_ID" --jq '.data.node.autoMergeRequest != null')
             if [ "$armed" = true ]; then
               gh api graphql -f query='mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }' \
                 -f id="$NODE_ID" >/dev/null
             fi
-            echo "Auto-merge is off for #$NUMBER."
+            echo "No automerge label: auto-merge is off for #$NUMBER."
             exit 0
           fi
           if [ "$DRAFT" = true ]; then
             echo "#$NUMBER is a draft: auto-merge turns on when it is marked ready for review."
             exit 0
           fi
-          if out=$(gh api graphql -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }' \
-                   -f id="$NODE_ID" 2>&1); then
+          if out=$(gh api graphql -f query='mutation($id: ID!, $sha: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $sha}) { clientMutationId } }' \
+                   -f id="$NODE_ID" -f sha="$SIGNAL_SHA" 2>&1); then
             echo "Auto-merge is on for #$NUMBER: it merges when the required check ci is green."
           elif grep -qiE '(clean|unstable) status' <<<"$out"; then
-            # Already mergeable (clean, or unstable = only a non-required check is red): GitHub only takes auto-merge on a pull request that is still waiting, so merge now,
-            # pinned to the commit that was labelled.
+            # Already mergeable (clean, or unstable = only a non-required check is red): GitHub only takes auto-merge
+            # on a pull request that is still waiting, so merge now, pinned to the commit the signal ran on.
+            [ "$HEAD_SHA" = "$SIGNAL_SHA" ] || { echo "::warning title=automerge::#$NUMBER moved since it was labelled; not merged. Label it again."; exit 0; }
             gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq '"Merged #'"$NUMBER"' as \(.sha)."'
           else
             echo "::error title=automerge::Could not turn on auto-merge for #$NUMBER: $out"

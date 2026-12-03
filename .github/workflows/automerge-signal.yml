@@ -1,0 +1,19 @@
+name: automerge-signal
+# Label bot, stage 1 (same as workday-data-map). GitHub now blocks pull_request_target on public repositories by default, so the bot is
+# two workflows. This one runs on the pull request's own branch with no secrets, no token permissions and no checkout:
+# it only marks that the label or draft state changed. Stage 2 (automerge.yml) is a workflow_run, which GitHub runs
+# from main's copy; it reads the pull request's current state from the API and never trusts anything from this run.
+# synchronize and reopened are here too: GitHub starts no pull_request run while a pull request has a merge conflict,
+# so a label removed then would be missed; the next push brings auto-merge back in line with the label.
+on:
+  pull_request:
+    types: [labeled, unlabeled, ready_for_review, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "Label or draft state changed; automerge.yml decides from main's copy."
