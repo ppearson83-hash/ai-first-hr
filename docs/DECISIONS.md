@@ -51,8 +51,9 @@ Branch protection and rulesets on a private repo need a paid GitHub plan, which 
 the gate is: CI must be green on the PR head and a fresh review must pass before merge; the merging agent checks both.
 If the account moves to a plan that includes them, turn on a ruleset with the `ci` check required.
 
-## D-008 Tests run on PGlite in CI, on Neon branches before release
+## D-008 Tests run on PGlite and on real Postgres
 
-PGlite is real Postgres compiled to WebAssembly: roles, RLS and pgvector behave as on the server, and it starts in
-milliseconds with no service container. A release check runs the same suite against a Neon branch (needs the Neon
-connection secret, main only).
+PGlite is real Postgres compiled to WebAssembly: roles and RLS behave as on the server, and it starts in milliseconds.
+But it runs one transaction at a time and handles parameters differently from the production driver, so CI runs the
+same suite a second time on Postgres 16 (`TEST_DATABASE_URL`, each test file in its own new database). That run is
+what proves the concurrency tests and the postgres.js driver path. A release check will run it against a Neon branch.

@@ -68,6 +68,7 @@ export const entities = {
     calls_today: z.number().int().describe('Calls made on calls_day.'),
     disabled_at: n(ts('When the kill switch was turned on; empty while the agent may act')),
     disabled_reason: z.string().nullable().describe('Why the kill switch is on.'),
+    disabled_by: n(uuid('Person who switched the agent off.')),
     created_at: ts('When the agent was registered'),
   }).describe('An AI agent identity with limits and a kill switch.'),
   agent_call: z.object({
@@ -117,6 +118,7 @@ export const entities = {
     person_id: uuid('Person who submitted.'),
     command: z.string().describe('Command submitted.'),
     idempotency_key: z.string().describe('Key sent with the submit.'),
+    input_hash: z.string().describe('Hash of the input, so a key reused with different input is refused.'),
     result: z.record(z.string(), z.unknown()).describe('Result returned the first time.'),
     created_at: ts('When first submitted'),
   }).describe('Makes retries safe: the same key returns the first result.'),

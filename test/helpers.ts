@@ -3,6 +3,7 @@ import type { Session } from '../src/core/command.ts';
 import type { RunRequest } from '../src/core/runner.ts';
 import { loadSession, run } from '../src/core/runner.ts';
 import { createPgliteDb } from '../src/db/pglite.ts';
+import { createPostgresDb } from '../src/db/postgres.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { seedTenant, type SeededTenant } from '../src/db/seed.ts';
 import { registry } from '../src/registry.ts';
@@ -17,8 +18,27 @@ export interface World {
   count(table: string, where?: string, params?: unknown[]): Promise<number>;
 }
 
+/**
+ * A fresh database with two seeded organisations. On PGlite by default; set TEST_DATABASE_URL (a superuser URL to a
+ * real Postgres) to run the same tests there, each file in its own new database. Real Postgres runs transactions
+ * concurrently, which the concurrency tests need to mean anything.
+ */
+async function freshDb(): Promise<Db> {
+  const url = process.env.TEST_DATABASE_URL;
+  if (!url) return createPgliteDb();
+  const name = `t_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const admin = createPostgresDb(url);
+  await admin.exec(`create database ${name}`);
+  await admin.close();
+  const u = new URL(url);
+  u.pathname = `/${name}`;
+  return createPostgresDb(u.toString());
+}
+
+export const realPostgres = Boolean(process.env.TEST_DATABASE_URL);
+
 export async function world(): Promise<World> {
-  const db = await createPgliteDb();
+  const db = await freshDb();
   await migrate(db);
   const a = await seedTenant(db, 'Alpha Demo', 'alpha');
   const b = await seedTenant(db, 'Beta Demo', 'beta');

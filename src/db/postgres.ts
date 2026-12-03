@@ -2,7 +2,7 @@ import postgres from 'postgres';
 import type { Db, Queryable } from '../core/db.ts';
 
 /** Postgres over a connection string: Neon directly, or Cloudflare Hyperdrive's connectionString in the Worker. */
-export function createPostgresDb(connectionString: string): Db & { end(): Promise<void> } {
+export function createPostgresDb(connectionString: string): Db {
   const sql = postgres(connectionString, { max: 5, fetch_types: false, prepare: false });
   const wrap = (s: postgres.Sql | postgres.TransactionSql): Queryable => ({
     async query<T>(text: string, params: unknown[] = []) {
@@ -15,6 +15,6 @@ export function createPostgresDb(connectionString: string): Db & { end(): Promis
     exec: async (text) => {
       await sql.unsafe(text);
     },
-    end: () => sql.end(),
+    close: () => sql.end(),
   };
 }

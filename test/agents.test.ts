@@ -1,9 +1,10 @@
 // Agent identity: allowed commands, daily limit, kill switch, preview-only tiers, and a trace of every call.
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, type World } from './helpers.ts';
 
 let w: World;
+after(() => w.db.close());
 before(async () => {
   w = await world();
 });
@@ -69,6 +70,27 @@ describe('an agent acting for a person', () => {
     assert.equal(r.error?.code, 'FORBIDDEN');
     const admin = await w.as(w.a, 'admin');
     assert.equal((await w.run(admin, { command: 'agent.set_kill_switch', input: { agent_id: w.a.agent_id, off: true, reason: 'x' } })).ok, true);
+  });
+
+  it('once an HR admin switches an agent off, its owner cannot switch it back on', async () => {
+    const admin = await w.as(w.b, 'admin');
+    const off = await w.run(admin, { command: 'agent.set_kill_switch', dry_run: false, input: { agent_id: w.b.agent_id, off: true, reason: 'review' } });
+    assert.equal(off.mode, 'applied', JSON.stringify(off));
+    const owner = await w.as(w.b, 'employee');
+    const on = await w.run(owner, { command: 'agent.set_kill_switch', input: { agent_id: w.b.agent_id, off: false, reason: 'mine' } });
+    assert.equal(on.error?.code, 'FORBIDDEN');
+    // The admin's event is not visible to the owner, and even if it were, the undo would be refused.
+    const undo = await w.run(owner, { command: 'core.undo', input: { event_id: off.event_id } });
+    assert.ok(['NOT_FOUND', 'FORBIDDEN'].includes(undo.error!.code), undo.error!.code);
+    const byAdmin = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: off.event_id } });
+    assert.equal(byAdmin.mode, 'applied', JSON.stringify(byAdmin));
+  });
+
+  it('an agent token always acts for the agent\'s owner', async () => {
+    await assert.rejects(
+      w.db.query(`insert into api_token (token_hash, tenant_id, person_id, agent_id) values ('x', $1, $2, $3)`, [w.a.tenant_id, w.a.people.manager, w.a.agent_id]),
+      /foreign key/,
+    );
   });
 
   it('people without an agent leave no trace rows', async () => {

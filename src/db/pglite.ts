@@ -17,5 +17,6 @@ export async function createPgliteDb(dataDir?: string): Promise<Db> {
     exec: async (sql) => {
       await pg.exec(sql);
     },
+    close: () => pg.close(),
   };
 }

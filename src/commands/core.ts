@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CommandDef, StoredEvent } from '../core/command.ts';
+import type { CommandDef, Ctx, StoredEvent } from '../core/command.ts';
 import { CommandError, check, defineCommand, found } from '../core/command.ts';
 import { entities } from '../schema/entities.ts';
 import { id } from '../schema/types.ts';
@@ -11,6 +11,13 @@ const EVENT_COLUMNS = `id, seq, event_type, subject_type, subject_id, subject_pe
 
 export function jsonSchemaOf(schema: z.ZodTypeAny) {
   return z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+}
+
+/** Someone other than the person who switched an agent off may switch it on only as an HR admin. */
+function mayReenable(ctx: Ctx, disabledBy: string | null) {
+  if (disabledBy && disabledBy !== ctx.session.person_id && !ctx.session.roles.includes('hr_admin')) {
+    throw new CommandError('FORBIDDEN', 'someone else switched this agent off; an HR admin must switch it on');
+  }
 }
 
 export function coreCommands(getRegistry: GetRegistry) {
@@ -138,7 +145,7 @@ export function coreCommands(getRegistry: GetRegistry) {
     id: 'agent.set_kill_switch',
     module: 'agent',
     title: 'Switch an agent off or on',
-    description: "Turns an agent's kill switch on (it can do nothing, not even preview) or off. The agent's owner or an HR admin. Undo restores the previous state.",
+    description: "Turns an agent's kill switch on (it can do nothing, not even preview) or off. The agent's owner or an HR admin may switch it off; once an HR admin has switched it off, only an HR admin may switch it on. Undo restores the previous state under the same rule.",
     tier: 'human_only',
     input: z.object({
       agent_id: id('agent'),
@@ -147,33 +154,36 @@ export function coreCommands(getRegistry: GetRegistry) {
     }),
     async plan(ctx, input) {
       const a = found(
-        (await ctx.q.query<{ name: string; owner_person_id: string; disabled_at: string | null; disabled_reason: string | null }>(
-          'select name, owner_person_id, disabled_at::text, disabled_reason from agent where id = $1', [input.agent_id],
+        (await ctx.q.query<{ name: string; owner_person_id: string; disabled_at: string | null; disabled_reason: string | null; disabled_by: string | null }>(
+          'select name, owner_person_id, disabled_at::text, disabled_reason, disabled_by from agent where id = $1 for update', [input.agent_id],
         ))[0],
         'agent',
       );
       const owner = a.owner_person_id === ctx.session.person_id;
       if (!owner && !ctx.session.roles.includes('hr_admin')) throw new CommandError('FORBIDDEN', 'only the agent\'s owner or an HR admin');
+      if (!input.off) mayReenable(ctx, a.disabled_by);
       return {
         summary: `${input.off ? 'Switch off' : 'Switch on'} agent ${a.name}`,
         changes: [{ entity: 'agent', id: input.agent_id, field: 'disabled', before: Boolean(a.disabled_at), after: input.off }],
         explanation: { summary: 'Owners and HR admins control the kill switch.', decision: 'Allowed', checks: [check('You own the agent or are an HR admin', true, owner ? 'owner' : 'hr_admin')] },
-        data: { before: { disabled_at: a.disabled_at, disabled_reason: a.disabled_reason } },
+        data: { before: { disabled_at: a.disabled_at, disabled_reason: a.disabled_reason, disabled_by: a.disabled_by } },
       };
     },
     async apply(ctx, input, plan) {
       await ctx.q.query(
-        `update agent set disabled_at = case when $2 then now() end, disabled_reason = case when $2 then $3 end where id = $1`,
-        [input.agent_id, input.off, input.reason],
+        `update agent set disabled_at = case when $2 then now() end, disabled_reason = case when $2 then $3 end,
+           disabled_by = case when $2 then $4::uuid end where id = $1`,
+        [input.agent_id, input.off, input.reason, ctx.session.person_id],
       );
       return { event_type: input.off ? 'agent.switched_off' : 'agent.switched_on', subject_type: 'agent', subject_id: input.agent_id, payload: plan.data as Record<string, unknown> };
     },
     undo: {
       description: 'Restores the kill switch to what it was before.',
       async plan(ctx, event) {
-        const a = found((await ctx.q.query<{ owner_person_id: string }>('select owner_person_id from agent where id = $1', [event.subject_id]))[0], 'agent');
+        const a = found((await ctx.q.query<{ owner_person_id: string; disabled_by: string | null }>('select owner_person_id, disabled_by from agent where id = $1 for update', [event.subject_id]))[0], 'agent');
         if (a.owner_person_id !== ctx.session.person_id && !ctx.session.roles.includes('hr_admin')) throw new CommandError('FORBIDDEN', 'only the agent\'s owner or an HR admin');
-        const before = (event.payload as { before: { disabled_at: string | null } }).before;
+        const before = (event.payload as { before: { disabled_at: string | null; disabled_by?: string | null } }).before;
+        if (!before.disabled_at) mayReenable(ctx, a.disabled_by);
         return {
           summary: `Restore agent to ${before.disabled_at ? 'off' : 'on'}`,
           changes: [{ entity: 'agent', id: event.subject_id, field: 'disabled', after: Boolean(before.disabled_at) }],
@@ -182,8 +192,9 @@ export function coreCommands(getRegistry: GetRegistry) {
         };
       },
       async apply(ctx, event, plan) {
-        const b = plan.data as { disabled_at: string | null; disabled_reason: string | null };
-        await ctx.q.query('update agent set disabled_at = $2::timestamptz, disabled_reason = $3 where id = $1', [event.subject_id, b.disabled_at, b.disabled_reason]);
+        const b = plan.data as { disabled_at: string | null; disabled_reason: string | null; disabled_by?: string | null };
+        await ctx.q.query('update agent set disabled_at = $2::timestamptz, disabled_reason = $3, disabled_by = $4::uuid where id = $1',
+          [event.subject_id, b.disabled_at, b.disabled_reason, b.disabled_by ?? null]);
         return { event_type: 'agent.kill_switch_restored', subject_type: 'agent', subject_id: event.subject_id, payload: { reverses_event_id: event.id } };
       },
     },

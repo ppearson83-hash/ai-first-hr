@@ -105,10 +105,13 @@ create table agent (
   calls_today int not null default 0,
   disabled_at timestamptz,
   disabled_reason text,
+  disabled_by uuid,
   created_at timestamptz not null default now(),
   unique (tenant_id, id),
+  unique (tenant_id, id, owner_person_id),
   unique (tenant_id, name),
-  foreign key (tenant_id, owner_person_id) references person (tenant_id, id)
+  foreign key (tenant_id, owner_person_id) references person (tenant_id, id),
+  foreign key (tenant_id, disabled_by) references person (tenant_id, id)
 );
 comment on table agent is 'An AI agent identity: owner, allowed commands, daily call limit and kill switch.';
 
@@ -176,6 +179,7 @@ end $$;
 create trigger event_log_append_only before update or delete on event_log for each row execute function refuse_change();
 create trigger event_log_no_truncate before truncate on event_log execute function refuse_change();
 
+-- seq is one sequence for all tenants, so a tenant's feed has gaps; it reveals only roughly how busy others are.
 create table outbox (
   tenant_id uuid not null default app_tenant_id() references tenant(id),
   id uuid not null default gen_random_uuid() primary key,
@@ -193,6 +197,7 @@ create table command_receipt (
   person_id uuid not null,
   command text not null,
   idempotency_key text not null,
+  input_hash text not null,
   result jsonb not null,
   created_at timestamptz not null default now(),
   primary key (tenant_id, person_id, command, idempotency_key)
@@ -210,7 +215,8 @@ create table api_token (
   created_at timestamptz not null default now(),
   revoked_at timestamptz,
   foreign key (tenant_id, person_id) references person (tenant_id, id),
-  foreign key (tenant_id, agent_id) references agent (tenant_id, id)
+  -- An agent token always acts for the agent's owner.
+  foreign key (tenant_id, agent_id, person_id) references agent (tenant_id, id, owner_person_id)
 );
 revoke all on api_token from public;
 
@@ -247,5 +253,5 @@ create policy receipt_own on command_receipt as restrictive for all using (perso
 grant select on tenant to app_user;
 grant select, insert, update on person, org_unit, employment to app_user;
 grant select on rule to app_user;
-grant select, update (calls_day, calls_today, disabled_at, disabled_reason) on agent to app_user;
+grant select, update (calls_day, calls_today, disabled_at, disabled_reason, disabled_by) on agent to app_user;
 grant select, insert on agent_call, event_log, outbox, command_receipt to app_user;

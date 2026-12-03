@@ -1,5 +1,5 @@
 // The self-describing schema must match the database, column for column, and describe must cover everything.
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { entities } from '../src/schema/entities.ts';
@@ -7,6 +7,7 @@ import { registry } from '../src/registry.ts';
 import { world, type World } from './helpers.ts';
 
 let w: World;
+after(() => w.db.close());
 before(async () => {
   w = await world();
 });

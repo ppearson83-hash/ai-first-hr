@@ -37,6 +37,9 @@ create table leave_request (
   check (end_date >= start_date),
   check (decided_by is null or decided_rule is null)
 );
+-- Overlap between live requests is checked by leave.request while it holds a lock on the employment row, so two
+-- requests submitted at the same moment are checked one after the other. (An exclusion constraint would need
+-- btree_gist, which the PGlite build used in tests cannot load.)
 comment on table leave_request is 'A request for leave. A rule may approve it; otherwise the approver decides.';
 
 create table leave_ledger (

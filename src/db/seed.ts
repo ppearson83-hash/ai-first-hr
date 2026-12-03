@@ -52,7 +52,7 @@ export async function seedTenant(db: Db, name: string, slug: string, opts: { sta
     for (const [who, e] of [[admin, employments.admin], [manager, employments.manager], [employee, employments.employee]]) {
       await q.query(`insert into leave_ledger (employment_id, person_id, plan_id, entry_type, days, effective_date, note) values ($1, $2, $3, 'grant', 25, $4, 'yearly grant')`, [e, who, plan, start]);
     }
-    await q.query(`insert into rule (id, version, title, definition) values ('LEAVE-AUTO', 1, 'Approve short time off inside the balance', $1)`, [JSON.stringify(LEAVE_AUTO_RULE)]);
+    await q.query(`insert into rule (id, version, title, definition) values ('LEAVE-AUTO', 1, 'Approve short time off inside the balance', $1::text::jsonb)`, [JSON.stringify(LEAVE_AUTO_RULE)]);
     const [{ id: agent_id }] = await q.query<{ id: string }>(
       `insert into agent (name, owner_person_id, allowed_commands, daily_limit) values ('assistant', $1, '{*}', 100) returning id`, [employee],
     );

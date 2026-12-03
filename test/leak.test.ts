@@ -1,5 +1,5 @@
 // Tenant isolation, from day one. If this file fails, nothing merges.
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { withClaims } from '../src/core/db.ts';
 import { createApp } from '../src/app.ts';
@@ -9,6 +9,7 @@ import { world, MON, type World } from './helpers.ts';
 const NO_APP_ACCESS = new Set(['api_token', 'schema_migration']);
 
 let w: World;
+after(() => w.db.close());
 before(async () => {
   w = await world();
 });

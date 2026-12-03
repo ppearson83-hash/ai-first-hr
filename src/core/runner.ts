@@ -3,6 +3,7 @@ import type { Claims, Db, Queryable } from './db.ts';
 import { pgCode, withClaims } from './db.ts';
 import type { CommandDef, Ctx, EventSpec, Explanation, Plan, Session, StoredEvent } from './command.ts';
 import { CommandError } from './command.ts';
+import { sha256Hex } from '../auth.ts';
 
 export interface RunRequest {
   command: string;
@@ -60,30 +61,34 @@ function refused(command: string, code: string, message: string, explanation?: E
   return { ok: false, command, mode: 'refused', error: { code, message, ...(issues ? { issues } : {}) }, explanation };
 }
 
-/** The agent gate: kill switch, allowed commands, daily limit, preview-only tiers. Counts the call. */
+/**
+ * The agent gate: kill switch, allowed commands, daily limit, preview-only tiers. The limit is counted with one atomic
+ * update on the database clock, so concurrent calls cannot overshoot it. The command's own transaction checks the
+ * kill switch again (see execute), so an agent switched off mid-call cannot finish that call.
+ */
 async function agentGate(db: Db, s: Session, def: CommandDef, dryRun: boolean): Promise<RunResult | null> {
   if (!s.agent_id) return null;
+  if (def.tier === 'human_only' && !dryRun) {
+    return refused(def.id, 'AGENT_MAY_ONLY_PREVIEW', `${def.title} needs a person to submit; an agent may only preview it`);
+  }
   return withClaims(db, claimsOf(s), async (q) => {
-    const [a] = await q.query<{ disabled_at: string | null; disabled_reason: string | null; allowed_commands: string[]; daily_limit: number; calls_today: number; calls_day: string | null }>(
-      `select disabled_at, disabled_reason, allowed_commands, daily_limit, calls_today, calls_day::text from agent where id = $1`,
-      [s.agent_id],
+    const counted = await q.query(
+      `update agent set calls_today = case when calls_day = current_date then calls_today + 1 else 1 end, calls_day = current_date
+        where id = $1 and disabled_at is null and ($2 = any(allowed_commands) or '*' = any(allowed_commands))
+          and (calls_day is distinct from current_date or calls_today < daily_limit)
+        returning id`,
+      [s.agent_id, def.id],
+    );
+    if (counted.length) return null;
+    const [a] = await q.query<{ disabled_at: string | null; disabled_reason: string | null; allowed_commands: string[]; daily_limit: number }>(
+      `select disabled_at::text, disabled_reason, allowed_commands, daily_limit from agent where id = $1`, [s.agent_id],
     );
     if (!a) return refused(def.id, 'AGENT_UNKNOWN', 'agent not found in this organisation');
     if (a.disabled_at) return refused(def.id, 'AGENT_DISABLED', `agent is switched off: ${a.disabled_reason ?? 'no reason given'}`);
     if (!a.allowed_commands.includes('*') && !a.allowed_commands.includes(def.id)) {
       return refused(def.id, 'AGENT_COMMAND_NOT_ALLOWED', `this agent may not use ${def.id}`);
     }
-    const used = a.calls_day === today() ? a.calls_today : 0;
-    if (used >= a.daily_limit) return refused(def.id, 'AGENT_LIMIT_REACHED', `daily limit of ${a.daily_limit} calls reached`);
-    if (def.tier === 'human_only' && !dryRun) {
-      return refused(def.id, 'AGENT_MAY_ONLY_PREVIEW', `${def.title} needs a person to submit; an agent may only preview it`);
-    }
-    await q.query(
-      `update agent set calls_today = case when calls_day = current_date then calls_today + 1 else 1 end,
-         calls_day = current_date where id = $1`,
-      [s.agent_id],
-    );
-    return null;
+    return refused(def.id, 'AGENT_LIMIT_REACHED', `daily limit of ${a.daily_limit} calls reached`);
   });
 }
 
@@ -107,14 +112,14 @@ export async function writeEvent(q: Queryable, def: CommandDef, input: unknown, 
   const [ev] = await q.query<{ id: string; seq: number }>(
     `insert into event_log (event_type, subject_type, subject_id, subject_person_id, command, input, payload, explanation,
        rationale, reverses_event_id, idempotency_key)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, seq`,
+     values ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9, $10, $11) returning id, seq`,
     [
       spec.event_type, spec.subject_type, spec.subject_id, spec.subject_person_id ?? null, extra.command ?? def.id,
       JSON.stringify(input ?? {}), JSON.stringify(spec.payload ?? {}), JSON.stringify(explanation),
       extra.rationale ?? null, extra.reverses_event_id ?? null, extra.idempotency_key ?? null,
     ],
   );
-  await q.query(`insert into outbox (event_id, topic, payload) values ($1, $2, $3)`, [
+  await q.query(`insert into outbox (event_id, topic, payload) values ($1, $2, $3::text::jsonb)`, [
     ev.id, spec.event_type, JSON.stringify({ event_id: ev.id, seq: Number(ev.seq), subject_type: spec.subject_type, subject_id: spec.subject_id }),
   ]);
   return { id: ev.id, seq: Number(ev.seq) };
@@ -158,11 +163,20 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
   try {
     return await withClaims(db, claimsOf(s), async (q) => {
       const ctx: Ctx = { q, session: s, today: today() };
+      if (s.agent_id) {
+        // Holds the agent row until commit: a kill switch set now waits for this call, and one set before it stops it.
+        const [live] = await q.query('select 1 from agent where id = $1 and disabled_at is null for share', [s.agent_id]);
+        if (!live) throw new CommandError('AGENT_DISABLED', 'agent is switched off');
+      }
+      const inputHash = await sha256Hex(JSON.stringify(parsed.data));
       if (!dryRun && req.idempotency_key) {
-        const [prior] = await q.query<{ result: RunResult }>(
-          `select result from command_receipt where person_id = $1 and command = $2 and idempotency_key = $3`,
+        const [prior] = await q.query<{ result: RunResult; input_hash: string }>(
+          `select result, input_hash from command_receipt where person_id = $1 and command = $2 and idempotency_key = $3`,
           [s.person_id, def.id, req.idempotency_key],
         );
+        if (prior && prior.input_hash !== inputHash) {
+          throw new CommandError('IDEMPOTENCY_KEY_REUSED', 'this key was used with different input; use a new key');
+        }
         if (prior) return { ...prior.result, warnings: [...(prior.result.warnings ?? []), 'IDEMPOTENT_REPLAY'] };
       }
       const plan = await def.plan(ctx, parsed.data);
@@ -181,8 +195,8 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
       const result: RunResult = { ...base, mode: 'applied', event_id: ev.id, seq: ev.seq };
       if (req.idempotency_key) {
         await q.query(
-          `insert into command_receipt (person_id, command, idempotency_key, result) values ($1, $2, $3, $4)`,
-          [s.person_id, def.id, req.idempotency_key, JSON.stringify(result)],
+          `insert into command_receipt (person_id, command, idempotency_key, input_hash, result) values ($1, $2, $3, $4, $5::text::jsonb)`,
+          [s.person_id, def.id, req.idempotency_key, inputHash, JSON.stringify(result)],
         );
       }
       return result;
@@ -194,6 +208,8 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
     if (code === '42501') return refused(def.id, 'FORBIDDEN', 'not allowed in this organisation');
     if (code === '23503') return refused(def.id, 'NOT_FOUND', 'a referenced record was not found in this organisation');
     if (code === '23505') return refused(def.id, 'CONFLICT', 'that would duplicate an existing record');
+    if (code === '23P01') return refused(def.id, 'CONFLICT', 'that overlaps an existing record');
+    if (code === '40P01' || code === '40001') return refused(def.id, 'CONFLICT', 'another change got there first; try again');
     if (code === 'P0001') return refused(def.id, 'REFUSED', (e as Error).message);
     console.error(`command ${def.id} failed`, e);
     return refused(def.id, 'INTERNAL', 'the command failed; nothing was written');

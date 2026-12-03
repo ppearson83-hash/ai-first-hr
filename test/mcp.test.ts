@@ -1,5 +1,5 @@
 // MCP over HTTP: the tools are generated from the registry and run the same commands.
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.ts';
 import { registry } from '../src/registry.ts';
@@ -7,6 +7,7 @@ import { world, type World } from './helpers.ts';
 
 let w: World;
 let app: ReturnType<typeof createApp>;
+after(() => w.db.close());
 before(async () => {
   w = await world();
   app = createApp(() => w.db);

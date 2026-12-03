@@ -73,12 +73,15 @@ export const requestLeave = defineCommand({
     );
     const days = workingDays(input.start_date, input.end_date);
     if (days === 0) throw new CommandError('NO_WORKING_DAYS', 'those dates contain no working days');
+    // Serialises requests of one employment, so two at once cannot both spend the same balance.
+    await ctx.q.query('select id from employment where id = $1 for no key update', [emp.id]);
     const before = await balance(ctx, emp.id, plan.id);
     const [{ n: overlaps }] = await ctx.q.query<{ n: number }>(
       `select count(*)::int as n from leave_request where employment_id = $1 and status in ('pending', 'approved')
           and daterange(start_date, end_date, '[]') && daterange($2::date, $3::date, '[]')`,
       [emp.id, input.start_date, input.end_date],
     );
+    if (Number(overlaps) > 0) throw new CommandError('OVERLAPS', 'you already have time off on some of those dates; cancel or change it first');
     const rule = await loadRule(ctx, 'LEAVE-AUTO');
     const { approved, checks } = evaluate(rule, { days, balance_after: before - days, overlaps: Number(overlaps) });
     const approver = await resolveApprover(ctx, emp.org_unit_id, ctx.session.person_id);
@@ -139,7 +142,7 @@ export const requestLeave = defineCommand({
     },
     async apply(ctx, event, plan) {
       const r = plan.data as LeaveRequestRow;
-      await ctx.q.query(`update leave_request set status = 'cancelled' where id = $1`, [r.id]);
+      await guardedStatus(ctx, r, 'cancelled');
       if (r.status === 'approved') await giveBack(ctx, r, 'request cancelled');
       return { event_type: 'leave.cancelled', subject_type: 'leave_request', subject_id: r.id, subject_person_id: r.requester_person_id, payload: { reverses_event_id: event.id } };
     },
@@ -151,12 +154,23 @@ interface LeaveRequestRow {
   days: number; status: string; approver_person_id: string | null; decided_by: string | null; requester: string;
 }
 
+/** Moves a request from the status it was read in to a new one; refuses if someone changed it in between. */
+async function guardedStatus(ctx: Ctx, r: LeaveRequestRow, status: string, decidedBy?: string | null) {
+  const set = status === 'pending' ? `status = 'pending', decided_by = null, decided_at = null`
+    : decidedBy ? `status = $3, decided_by = $4, decided_at = now()` : `status = $3`;
+  const params: unknown[] = [r.id, r.status];
+  if (status !== 'pending') params.push(status);
+  if (decidedBy) params.push(decidedBy);
+  const rows = await ctx.q.query(`update leave_request set ${set} where id = $1 and status = $2 returning id`, params);
+  if (rows.length === 0) throw new CommandError('CONFLICT', 'the request changed while you were acting on it; look again');
+}
+
 async function loadRequest(ctx: Ctx, requestId: string): Promise<LeaveRequestRow> {
   const row = found(
     (await ctx.q.query<LeaveRequestRow>(
       `select r.id, r.employment_id, r.requester_person_id, r.plan_id, r.start_date::text, r.end_date::text, r.days,
               r.status, r.approver_person_id, r.decided_by, p.display_name as requester
-         from leave_request r join person p on p.id = r.requester_person_id where r.id = $1`,
+         from leave_request r join person p on p.id = r.requester_person_id where r.id = $1 for update of r`,
       [requestId],
     ))[0],
     'leave request',
@@ -209,8 +223,7 @@ export const decideLeave = defineCommand({
   async apply(ctx, input, plan) {
     const r = plan.data as LeaveRequestRow;
     const status = input.decision === 'approve' ? 'approved' : 'declined';
-    await ctx.q.query(`update leave_request set status = $2, decided_by = $3, decided_at = now() where id = $1 and status = 'pending'`,
-      [r.id, status, ctx.session.person_id]);
+    await guardedStatus(ctx, r, status, ctx.session.person_id);
     if (status === 'approved') {
       await ctx.q.query(
         `insert into leave_ledger (employment_id, person_id, plan_id, entry_type, days, effective_date, request_id, note)
@@ -227,6 +240,7 @@ export const decideLeave = defineCommand({
       if (r.decided_by !== ctx.session.person_id && !ctx.session.roles.includes('hr_admin')) {
         throw new CommandError('FORBIDDEN', 'only the person who decided, or an HR admin, can undo a decision');
       }
+      if (r.requester_person_id === ctx.session.person_id) throw new CommandError('OWN_REQUEST', 'nobody reopens a decision on their own request');
       if (r.status !== 'approved' && r.status !== 'declined') throw new CommandError('ALREADY_UNDONE', `request is ${r.status}`);
       return {
         summary: `Reopen ${r.requester}'s request ${r.start_date} to ${r.end_date}`,
@@ -237,7 +251,7 @@ export const decideLeave = defineCommand({
     },
     async apply(ctx, event, plan) {
       const r = plan.data as LeaveRequestRow;
-      await ctx.q.query(`update leave_request set status = 'pending', decided_by = null, decided_at = null where id = $1`, [r.id]);
+      await guardedStatus(ctx, r, 'pending');
       if (r.status === 'approved') await giveBack(ctx, r, 'decision undone');
       return { event_type: 'leave.decision_undone', subject_type: 'leave_request', subject_id: r.id, subject_person_id: r.requester_person_id, payload: { reverses_event_id: event.id } };
     },

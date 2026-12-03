@@ -1,10 +1,11 @@
 // The spec for commands: dry run, events with explanations, rules as data, idempotency and undo.
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { registry } from '../src/registry.ts';
 import { world, MON, FRI, type World } from './helpers.ts';
 
 let w: World;
+after(() => w.db.close());
 before(async () => {
   w = await world();
 });
@@ -108,7 +109,7 @@ describe('leave.request and rule LEAVE-AUTO (rules as data)', () => {
   it('a new rule version changes the outcome without a code change', async () => {
     const [{ definition }] = await w.db.query<{ definition: { checks: { value: number }[] } }>(`select definition from rule where tenant_id = $1 and id = 'LEAVE-AUTO'`, [w.b.tenant_id]);
     definition.checks[0].value = 1;
-    await w.db.query(`insert into rule (tenant_id, id, version, title, definition) values ($1, 'LEAVE-AUTO', 2, 'Approve one day only', $2)`, [w.b.tenant_id, JSON.stringify(definition)]);
+    await w.db.query(`insert into rule (tenant_id, id, version, title, definition) values ($1, 'LEAVE-AUTO', 2, 'Approve one day only', $2::text::jsonb)`, [w.b.tenant_id, JSON.stringify(definition)]);
     const r = await w.run(await w.as(w.b, 'employee'), { command: 'leave.request', input: { plan_code: 'PTO', start_date: '2027-05-03', end_date: '2027-05-04' } });
     assert.equal(r.explanation!.rule!.version, 2);
     assert.match(r.explanation!.decision, /Goes to/);
@@ -158,11 +159,10 @@ describe('leave.request and rule LEAVE-AUTO (rules as data)', () => {
     assert.equal(asAdmin.ok, true);
   });
 
-  it('refuses overlapping time off through the rule, not silently', async () => {
+  it('refuses overlapping time off with a clear reason', async () => {
     const emp = await w.as(w.a, 'employee');
     const r = await w.run(emp, { command: 'leave.request', input: { plan_code: 'PTO', start_date: MON, end_date: FRI } });
-    assert.equal(r.ok, true);
-    assert.ok(r.explanation!.checks.some((c) => c.name === 'No overlap with other time off' && !c.passed));
+    assert.equal(r.error?.code, 'OVERLAPS');
   });
 });
 
@@ -175,6 +175,20 @@ describe('idempotency and server-set fields', () => {
     assert.equal(second.event_id, first.event_id);
     assert.ok(second.warnings?.includes('IDEMPOTENT_REPLAY'));
     assert.equal(await w.count('event_log', 'idempotency_key = $1', ['retry-test-0001']), 1);
+  });
+
+  it('refuses a key reused with different input', async () => {
+    const emp = await w.as(w.b, 'employee');
+    const r = await w.run(emp, { command: 'leave.request', dry_run: false, idempotency_key: 'retry-test-0001', input: { plan_code: 'PTO', start_date: '2027-08-03', end_date: '2027-08-03' } });
+    assert.equal(r.error?.code, 'IDEMPOTENCY_KEY_REUSED');
+  });
+
+  it('stores JSON as objects, not strings', async () => {
+    const rows = await w.db.query<{ a: string; b: string; c: string; d: string }>(
+      `select jsonb_typeof(e.explanation) a, jsonb_typeof(e.payload) b, jsonb_typeof(o.payload) c, jsonb_typeof(r.definition) d
+         from event_log e join outbox o on o.event_id = e.id join rule r on r.tenant_id = e.tenant_id limit 5`);
+    assert.ok(rows.length > 0);
+    for (const r of rows) assert.deepEqual(r, { a: 'object', b: 'object', c: 'object', d: 'object' });
   });
 
   it('drops server-set fields from input and says so', async () => {

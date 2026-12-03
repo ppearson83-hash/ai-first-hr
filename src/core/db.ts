@@ -9,6 +9,8 @@ export interface Db extends Queryable {
   transaction<T>(fn: (q: Queryable) => Promise<T>): Promise<T>;
   /** Runs a script of several statements (migrations, seeds). */
   exec(sql: string): Promise<void>;
+  /** Closes connections. */
+  close(): Promise<void>;
 }
 
 /** Claims the server sets from a verified token. Never taken from a request body. */
