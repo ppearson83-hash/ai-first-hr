@@ -5,7 +5,7 @@ name: automerge
 # auto-merge off again. A label is not a review: add it only after one. Auto-merge stays on when more commits
 # are pushed (for example merging main in); a thread that pushes new code after review removes the label first.
 #
-# It acts with the repository secret AUTOMERGE_TOKEN (a fine-grained token Phill creates: this repository,
+# It acts with the secret AUTOMERGE_TOKEN in the environment `automerge` (deployment branches: main only) (a fine-grained token Phill creates: this repository,
 # Contents, Pull requests and Workflows read and write;
 # Workflows is needed to merge a pull request that changes .github/workflows). It cannot use the built-in GITHUB_TOKEN, because a merge made with
 # that token starts no workflows on main, so main's checks and deploys would never run.
@@ -23,11 +23,10 @@ concurrency:
 
 jobs:
   automerge:
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      ((github.event.action == 'labeled' && github.event.label.name == 'automerge') ||
-       (github.event.action == 'unlabeled' && github.event.label.name == 'automerge') ||
-       (github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'automerge')))
+    # Only main's copy, only same-repository pull requests, and only in the environment `automerge`, whose secret
+    # the owner limits to main (SEC-040). Which label and action matter is decided in the step below.
+    if: github.ref == 'refs/heads/main' && github.event.pull_request.head.repo.full_name == github.repository
+    environment: automerge
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -40,9 +39,15 @@ jobs:
           NODE_ID: ${{ github.event.pull_request.node_id }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          LABEL: ${{ github.event.label.name }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
+          case "$ACTION" in
+            labeled|unlabeled) [ "$LABEL" = automerge ] || { echo "Label $LABEL is not automerge: nothing to do."; exit 0; } ;;
+            ready_for_review) [[ ",$LABELS," == *,automerge,* ]] || { echo "No automerge label: nothing to do."; exit 0; } ;;
+          esac
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error title=automerge::Repository secret AUTOMERGE_TOKEN is not set, so nothing was merged. See the comment at the top of .github/workflows/automerge.yml."
+            echo "::error title=automerge::Secret AUTOMERGE_TOKEN is not set in the environment automerge, so nothing was merged. See the comment at the top of .github/workflows/automerge.yml."
             exit 1
           fi
           if [ "$ACTION" = unlabeled ]; then
