@@ -1,0 +1,13 @@
+{
+  // Cloudflare Worker (free plan). Deploys come from Workers Builds connected to this repository.
+  "name": "ai-first-hr",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "hyperdrive": [
+    // Set the real id when the Neon database and Hyperdrive config exist (docs/DEPLOY.md). Not a secret.
+    { "binding": "HYPERDRIVE", "id": "00000000000000000000000000000000", "localConnectionString": "postgres://localhost:5432/hr" }
+  ],
+  "ai": { "binding": "AI" },
+  "observability": { "enabled": true }
+}
