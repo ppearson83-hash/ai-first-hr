@@ -136,4 +136,4 @@ no Workday-derived material, so all of it is Apache 2.0. Reviewers should refuse
 | Hyperdrive | Included on free plan | Pools connections so each request avoids a new TLS handshake to Neon. |
 | Neon | 0.5 GB storage per project, compute scales to zero | Scale-to-zero cold start (~0.5 s) is acceptable for the MVP. |
 | Workers AI | 10k neurons a day | Small models for routing and summaries; Claude app does the heavy reasoning on the user's own plan. |
-| GitHub Actions (private repo) | 2,000 minutes a month | Tests on PGlite in one job, about a minute; no matrix. |
+| GitHub Actions (public repo) | Free for public repositories | One job, a couple of minutes: PGlite and Postgres 16 runs; no matrix. |

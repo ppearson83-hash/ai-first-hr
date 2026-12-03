@@ -41,15 +41,16 @@ uses hashed opaque tokens; Better Auth replaces the person sign-in in the next s
 Free Workers AI models first. The adapter keeps one interface so a stronger model (Claude) can be added later by
 configuration, with a per-tenant budget that defaults to zero.
 
-## D-007 Private repository, lean CI, merge on green
+## D-007 Public repository, lean CI, merge on green (2026-12-03)
 
-Private repo (owner, 2026-12-03). GitHub Actions on a private repo gets 2,000 free minutes a month, so CI is one job:
-install, type check, unit tests and the leak test on PGlite (in-process Postgres), about a minute. Generated files
-(JSON Schema, MCP tool lists, types) are built at runtime or in CI and never committed, so PRs do not conflict on them.
+The repo started private, but GitHub would not run Actions on it (an account billing block), so the owner chose to
+make it public (2026-12-03): Actions are free on public repos, as for workday-data-map. It holds only our own Apache
+2.0 code: never commit secrets, tenant data or Workday-derived material, and treat CI logs as public.
 
-Branch protection and rulesets on a private repo need a paid GitHub plan, which the no-paid-services rule rules out. So
-the gate is: CI must be green on the PR head and a fresh review must pass before merge; the merging agent checks both.
-If the account moves to a plan that includes them, turn on a ruleset with the `ci` check required.
+CI is one job: secret check, type check, then every test on PGlite and again on Postgres 16, a couple of minutes.
+Generated files (JSON Schema, MCP tool lists, types) are built at runtime or in CI and never committed, so PRs do not
+conflict on them. The merge gate is green CI on the PR head plus a fresh review, checked by whoever merges; a branch
+ruleset requiring the `ci` check can be added (free on public repos).
 
 ## D-008 Tests run on PGlite and on real Postgres
 

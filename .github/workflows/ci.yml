@@ -1,5 +1,5 @@
 name: ci
-# One lean job (private repo: 2,000 free minutes a month). Type check, then every test including the tenant leak test.
+# One lean job. Type check, then every test (tenant leak test included) on PGlite and again on Postgres 16.
 on:
   pull_request:
   push:
