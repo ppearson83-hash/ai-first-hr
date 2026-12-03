@@ -1,0 +1,66 @@
+name: automerge
+# Label bot (Phill chose 2026-12-03; same as workday-data-map). After a pull request's review, the reviewing
+# thread adds the label `automerge`. This turns on GitHub auto-merge (squash), so
+# the pull request merges the moment the required check `ci` is green. Removing the label turns
+# auto-merge off again. A label is not a review: add it only after one.
+#
+# It acts with the repository secret AUTOMERGE_TOKEN (a fine-grained token Phill creates: this repository,
+# Contents and Pull requests read and write). It cannot use the built-in GITHUB_TOKEN, because a merge made with
+# that token starts no workflows on main, so main's checks and deploys would never run.
+#
+# pull_request_target runs this file as it is on main and never checks out the pull request's code, so a branch
+# cannot change what the bot does. Pull requests from forks are ignored.
+on:
+  pull_request_target:
+    types: [labeled, unlabeled, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: automerge-${{ github.event.pull_request.number }}
+
+jobs:
+  automerge:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'automerge') ||
+       (github.event.action == 'unlabeled' && github.event.label.name == 'automerge') ||
+       (github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'automerge')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Turn auto-merge on or off
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          NODE_ID: ${{ github.event.pull_request.node_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error title=automerge::Repository secret AUTOMERGE_TOKEN is not set, so nothing was merged. See the comment at the top of .github/workflows/automerge.yml."
+            exit 1
+          fi
+          if [ "$ACTION" = unlabeled ]; then
+            gh api graphql -f query='mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }' \
+              -f id="$NODE_ID" >/dev/null 2>&1 || true
+            echo "Auto-merge is off for #$NUMBER."
+            exit 0
+          fi
+          if [ "$DRAFT" = true ]; then
+            echo "#$NUMBER is a draft: auto-merge turns on when it is marked ready for review."
+            exit 0
+          fi
+          if out=$(gh api graphql -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }' \
+                   -f id="$NODE_ID" 2>&1); then
+            echo "Auto-merge is on for #$NUMBER: it merges when the required check ci is green."
+          elif grep -qi 'clean status' <<<"$out"; then
+            # Already green: GitHub only takes auto-merge on a pull request that is still waiting, so merge now,
+            # pinned to the commit that was labelled.
+            gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq '"Merged #'"$NUMBER"' as \(.sha)."'
+          else
+            echo "::error title=automerge::Could not turn on auto-merge for #$NUMBER: $out"
+            exit 1
+          fi
