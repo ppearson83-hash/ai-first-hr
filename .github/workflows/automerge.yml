@@ -2,10 +2,12 @@ name: automerge
 # Label bot (Phill chose 2026-12-03; same as workday-data-map). After a pull request's review, the reviewing
 # thread adds the label `automerge`. This turns on GitHub auto-merge (squash), so
 # the pull request merges the moment the required check `ci` is green. Removing the label turns
-# auto-merge off again. A label is not a review: add it only after one.
+# auto-merge off again. A label is not a review: add it only after one. Auto-merge stays on when more commits
+# are pushed (for example merging main in); a thread that pushes new code after review removes the label first.
 #
 # It acts with the repository secret AUTOMERGE_TOKEN (a fine-grained token Phill creates: this repository,
-# Contents and Pull requests read and write). It cannot use the built-in GITHUB_TOKEN, because a merge made with
+# Contents, Pull requests and Workflows read and write;
+# Workflows is needed to merge a pull request that changes .github/workflows). It cannot use the built-in GITHUB_TOKEN, because a merge made with
 # that token starts no workflows on main, so main's checks and deploys would never run.
 #
 # pull_request_target runs this file as it is on main and never checks out the pull request's code, so a branch
@@ -44,8 +46,12 @@ jobs:
             exit 1
           fi
           if [ "$ACTION" = unlabeled ]; then
-            gh api graphql -f query='mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }' \
-              -f id="$NODE_ID" >/dev/null 2>&1 || true
+            armed=$(gh api graphql -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { autoMergeRequest { enabledAt } } } }' \
+                      -f id="$NODE_ID" --jq '.data.node.autoMergeRequest != null')
+            if [ "$armed" = true ]; then
+              gh api graphql -f query='mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }' \
+                -f id="$NODE_ID" >/dev/null
+            fi
             echo "Auto-merge is off for #$NUMBER."
             exit 0
           fi
@@ -56,8 +62,8 @@ jobs:
           if out=$(gh api graphql -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }' \
                    -f id="$NODE_ID" 2>&1); then
             echo "Auto-merge is on for #$NUMBER: it merges when the required check ci is green."
-          elif grep -qi 'clean status' <<<"$out"; then
-            # Already green: GitHub only takes auto-merge on a pull request that is still waiting, so merge now,
+          elif grep -qiE '(clean|unstable) status' <<<"$out"; then
+            # Already mergeable (clean, or unstable = only a non-required check is red): GitHub only takes auto-merge on a pull request that is still waiting, so merge now,
             # pinned to the commit that was labelled.
             gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq '"Merged #'"$NUMBER"' as \(.sha)."'
           else
