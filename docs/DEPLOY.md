@@ -32,5 +32,6 @@ this repository or CI logs.
 - The Worker connects as Neon's owner role, which bypasses RLS. Every request still runs as `app_user` with claims
   (`withClaims`), which the leak test proves; a least-privilege login role for Hyperdrive is a later step.
 - Demo sign-in has no rate limit yet; use a long passcode.
-- Local Worker run: `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgres://user:pass@127.0.0.1:5432/db
-  npx wrangler dev` (the `ai` binding needs a Cloudflare login, so remove it from a local copy of the config).
+- Local Worker run: set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` to a local Postgres URL (it must
+  include a password) and run `npx wrangler dev`. The `ai` binding needs a Cloudflare login, so remove it from a local
+  copy of the config.
