@@ -77,3 +77,13 @@ first request per isolate (advisory lock, checksums, one transaction per file). 
 connection string inside Hyperdrive, which the owner pastes into Cloudflare. Workers may not reuse a connection across
 requests, so each request opens a postgres.js client to Hyperdrive and closes it after the response; Hyperdrive keeps
 the real connections to Neon warm.
+
+## D-011 Claude reaches the server as a connector, through OAuth, always as an agent (2026-12-04)
+
+A Claude artifact page cannot call other hosts, and claude.ai custom connectors sign in with OAuth, not a static
+token. So the Worker carries an OAuth 2.1 provider (Cloudflare's `workers-oauth-provider`, free, state in Workers KV)
+in front of a separate endpoint, `/connector/mcp`. Our sign-in page checks the demo passcode and asks who Claude acts
+for; the grant stores that person's assistant agent, so every connector call goes through the agent gate (allowed
+commands, daily limit, kill switch, human-only steps preview-only) and is traced. Real sign-in (Better Auth, D-005)
+will replace the passcode on the same page; the connector and grants stay as they are. A Claude app page then uses the
+connector through the artifact `mcp` capability, with no server credentials in the page.
