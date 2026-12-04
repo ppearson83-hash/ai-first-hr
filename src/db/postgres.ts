@@ -11,7 +11,7 @@ export function createPostgresDb(connectionString: string): Db {
   });
   return {
     ...wrap(sql),
-    transaction: (fn) => sql.begin((tx) => fn(wrap(tx))) as Promise<never>,
+    transaction: (fn) => sql.begin((tx) => fn({ ...wrap(tx), exec: async (text: string) => { await tx.unsafe(text); } })) as Promise<never>,
     exec: async (text) => {
       await sql.unsafe(text);
     },

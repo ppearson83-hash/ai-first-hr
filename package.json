@@ -7,7 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "dev": "tsx src/local.ts",
-    "test": "node --import tsx --test --test-reporter=spec test/*.test.ts",
+    "test": "node --import tsx --test --test-timeout=120000 --test-reporter=spec test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test"
   },

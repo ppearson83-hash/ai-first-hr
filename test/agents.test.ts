@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { world, type World } from './helpers.ts';
 
 let w: World;
-after(() => w.db.close());
+after(() => w?.db.close());
 before(async () => {
   w = await world();
 });

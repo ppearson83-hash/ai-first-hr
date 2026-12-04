@@ -6,6 +6,8 @@ do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'app_user') then
     create role app_user nologin;
   end if;
+exception when duplicate_object or unique_violation then
+  null; -- another database on the same server created it first
 end $$;
 
 -- Claims are set by the server, inside each transaction, from a verified token:

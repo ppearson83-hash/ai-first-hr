@@ -13,7 +13,7 @@ export async function createPgliteDb(dataDir?: string): Promise<Db> {
   });
   return {
     ...wrap(pg),
-    transaction: (fn) => pg.transaction((tx) => fn(wrap(tx))),
+    transaction: (fn) => pg.transaction((tx) => fn({ ...wrap(tx), exec: async (sql: string) => { await tx.exec(sql); } })),
     exec: async (sql) => {
       await pg.exec(sql);
     },

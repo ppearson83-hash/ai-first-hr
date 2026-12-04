@@ -21,11 +21,14 @@ export async function migrate(db: Db): Promise<string[]> {
       if (prev !== sha) throw new Error(`migration ${f} changed after it was applied; add a new migration instead`);
       continue;
     }
-    // f matches a strict pattern and sha is hex, so both are safe to inline.
     try {
-      await db.exec(`begin;\n${sql}\n;\ninsert into schema_migration (name, sha256) values ('${f}', '${sha}');\ncommit;`);
+      await db.transaction(async (q) => {
+        // Migrations run one at a time across processes (tests may migrate several databases on one server at once).
+        await q.query('select pg_advisory_xact_lock(7240001)');
+        await q.exec(sql);
+        await q.query('insert into schema_migration (name, sha256) values ($1, $2)', [f, sha]);
+      });
     } catch (e) {
-      await db.exec('rollback').catch(() => {});
       throw new Error(`migration ${f} failed: ${(e as Error).message}`);
     }
     ran.push(f);

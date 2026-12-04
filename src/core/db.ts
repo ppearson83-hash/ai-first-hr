@@ -4,9 +4,14 @@ export interface Queryable {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
 }
 
+/** A connection inside a transaction: queries, plus scripts of several statements. */
+export interface TxQueryable extends Queryable {
+  exec(sql: string): Promise<void>;
+}
+
 export interface Db extends Queryable {
   /** Runs fn in one transaction; rolls back if it throws. */
-  transaction<T>(fn: (q: Queryable) => Promise<T>): Promise<T>;
+  transaction<T>(fn: (q: TxQueryable) => Promise<T>): Promise<T>;
   /** Runs a script of several statements (migrations, seeds). */
   exec(sql: string): Promise<void>;
   /** Closes connections. */

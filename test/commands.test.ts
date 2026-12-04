@@ -5,7 +5,7 @@ import { registry } from '../src/registry.ts';
 import { world, MON, FRI, type World } from './helpers.ts';
 
 let w: World;
-after(() => w.db.close());
+after(() => w?.db.close());
 before(async () => {
   w = await world();
 });

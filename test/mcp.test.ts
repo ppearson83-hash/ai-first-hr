@@ -7,7 +7,7 @@ import { world, type World } from './helpers.ts';
 
 let w: World;
 let app: ReturnType<typeof createApp>;
-after(() => w.db.close());
+after(() => w?.db.close());
 before(async () => {
   w = await world();
   app = createApp(() => w.db);
