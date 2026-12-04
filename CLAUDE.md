@@ -1,5 +1,7 @@
 # Working in this repository
 
+- New here (or in a new Claude project)? Read docs/HANDOVER.md: what is live, the owner's standing rules, lessons
+  and open work.
 - Read docs/ARCHITECTURE.md first. The principles there are enforced by tests; do not weaken a test to get green.
 - Every table the app can reach has `tenant_id`, forced RLS and the restrictive `tenant_isolation` policy: call
   `select app_isolate('<table>')` in the migration. `test/leak.test.ts` fails otherwise.
