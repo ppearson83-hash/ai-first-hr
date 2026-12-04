@@ -3,7 +3,7 @@ import { createApp } from './app.ts';
 import { createPostgresDb } from './db/postgres.ts';
 import { bundledMigrations } from './db/bundled.ts';
 import { ensureReady } from './boot.ts';
-import { CONNECTOR_PATH, CONNECTOR_SCOPE, decideSignIn, signInPage } from './connector.ts';
+import { CONNECTOR_PATH, CONNECTOR_SCOPE, decideSignIn, openFacts, pageHeaders, sealFacts, signInPage } from './connector.ts';
 import type { Db } from './core/db.ts';
 
 /**
@@ -34,10 +34,6 @@ const app = createApp((env) => openDb(env as Env), {
   demoPasscode: (env) => (env as Env).DEMO_PASSCODE,
 });
 
-const html = (body: string, status = 200, headers = new Headers()) => {
-  headers.set('content-type', 'text/html; charset=utf-8');
-  return new Response(body, { status, headers });
-};
 const plain = (msg: string, status = 400) => new Response(msg, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
 async function authorize(req: Request, env: Env): Promise<Response> {
@@ -47,10 +43,12 @@ async function authorize(req: Request, env: Env): Promise<Response> {
       const request = await oauth.parseAuthRequest(req);
       const details = await oauth.describeConsent(request);
       const consent = await oauth.beginConsent(request);
-      return html(signInPage(details, consent.handle), 200, consent.headers);
+      const sealed = env.DEMO_PASSCODE ? await sealFacts(details, env.DEMO_PASSCODE) : undefined;
+      return new Response(signInPage(details, consent.handle, undefined, 'employee', sealed), { headers: pageHeaders(consent.headers) });
     }
     if (req.method !== 'POST') return plain('method not allowed', 405);
-    const form = await req.formData();
+    const form = await req.formData().catch(() => null);
+    if (!form) return plain('send the sign-in form');
     const handle = String(form.get('handle') ?? '');
     if (form.get('decision') !== 'approve') {
       const denied = await oauth.denyConsent(req, handle);
@@ -62,7 +60,12 @@ async function authorize(req: Request, env: Env): Promise<Response> {
       await prepare(db, env);
       const decision = await decideSignIn(db, env.DEMO_PASSCODE, form.get('passcode'), persona);
       // A wrong passcode shows the form again with the same one-time handle, which is only spent by approve or deny.
-      if (!decision.ok) return html(signInPage({ clientName: 'Claude', redirectHost: '', redirectIsLoopback: false }, handle, decision.message, persona), 400);
+      if (!decision.ok) {
+        const key = env.DEMO_PASSCODE ?? '';
+        const facts = await openFacts(form.get('facts'), form.get('facts_sig'), key);
+        const sealed = facts ? await sealFacts(facts, key) : undefined;
+        return new Response(signInPage(facts, handle, decision.message, persona, sealed), { status: 400, headers: pageHeaders() });
+      }
       const approved = await oauth.approveConsent(req, handle, { scope: [CONNECTOR_SCOPE] });
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
@@ -70,6 +73,8 @@ async function authorize(req: Request, env: Env): Promise<Response> {
         metadata: { persona },
         scope: [CONNECTOR_SCOPE],
         props: decision.props,
+        // Testers share persona user ids and Claude shares one client id; a new grant must not revoke another's.
+        revokeExistingGrants: false,
       });
       approved.headers.set('Location', redirectTo);
       return new Response(null, { status: 302, headers: approved.headers });
@@ -110,7 +115,14 @@ let oauth: OAuthProvider<Env> | undefined;
 export default {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   fetch(req: Request, env: Env, ctx: any) {
-    oauth ??= provider(env.PUBLIC_URL);
+    if (!oauth) {
+      try {
+        oauth = provider(new URL(env.PUBLIC_URL).origin);
+      } catch {
+        // Without a valid PUBLIC_URL the connector cannot run, but the rest of the server still can.
+        return app.fetch(req, env, ctx);
+      }
+    }
     return oauth.fetch(req, env, ctx);
   },
 };

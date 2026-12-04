@@ -41,6 +41,7 @@ export async function decideSignIn(db: Db, configured: string | undefined, passc
   if (!who) return { ok: false, message: 'The demo organisation is not set up yet. Try again in a minute.' };
   return {
     ok: true,
+    // Several people may share a persona; completeAuthorization keeps their grants apart (revokeExistingGrants: false).
     userId: `demo-${persona}`,
     display_name: who.display_name,
     props: { tenant_id: who.tenant_id, person_id: who.person_id, agent_id: who.agent_id, persona: persona as string },
@@ -62,8 +63,50 @@ export interface ConsentView {
   redirectIsLoopback: boolean;
 }
 
+async function hmacHex(key: string, text: string): Promise<string> {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(text));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The consent facts (who is asking, where tokens go), sealed into the form so a re-shown page after a wrong passcode
+ * still states them. The library cannot re-read a request without spending its handle. Signed with a server secret,
+ * so a forged form cannot show different facts; an unverifiable seal shows a neutral warning instead.
+ */
+export interface SealedFacts { facts: string; sig: string }
+export async function sealFacts(d: ConsentView, key: string): Promise<SealedFacts> {
+  const facts = JSON.stringify({ clientName: d.clientName, clientDomain: d.clientDomain, redirectHost: d.redirectHost, redirectIsLoopback: d.redirectIsLoopback });
+  return { facts, sig: await hmacHex(key, facts) };
+}
+export async function openFacts(facts: unknown, sig: unknown, key: string): Promise<ConsentView | null> {
+  if (typeof facts !== 'string' || typeof sig !== 'string' || !key) return null;
+  const want = await hmacHex(key, facts);
+  if (want.length !== sig.length) return null;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  if (diff !== 0) return null;
+  try {
+    const v = JSON.parse(facts) as ConsentView;
+    return typeof v.clientName === 'string' && typeof v.redirectHost === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Headers every sign-in page carries: never framed, never cached. */
+export function pageHeaders(h = new Headers()): Headers {
+  h.set('content-type', 'text/html; charset=utf-8');
+  h.set('x-frame-options', 'DENY');
+  h.set('content-security-policy', "frame-ancestors 'none'");
+  h.set('cache-control', 'no-store');
+  return h;
+}
+
 /** The sign-in and consent page. Everything from the client is escaped; the form carries only the one-time handle. */
-export function signInPage(d: ConsentView, handle: string, error?: string, persona = 'employee'): string {
+export function signInPage(d: ConsentView | null, handle: string, error?: string, persona = 'employee', sealed?: SealedFacts): string {
+  const unverified = !d;
+  if (!d) d = { clientName: 'this app', redirectHost: '', redirectIsLoopback: false };
   const who = CONNECTOR_PERSONAS.map((p) => {
     const [name, note] = LABELS[p];
     return `<label class="who"><input type="radio" name="persona" value="${p}"${p === persona ? ' checked' : ''}><span><b>${esc(name)}</b><small>${esc(note)}</small></span></label>`;
@@ -82,11 +125,13 @@ label.pc{display:block;font-weight:600;margin:20px 0 6px}input[type=password]{wi
 button.go{background:var(--accent);border-color:var(--accent);color:#fff}
 </style></head><body><main>
 <h1>Connect ${esc(d.clientName)} to Demo Co HR</h1>
+${unverified ? '<p><b>Check the address you started from.</b> This page could not confirm which app asked; continue only if you just started connecting from Claude.</p>' : ''}
 ${d.redirectHost ? `<p>${origin} Access goes to <b>${esc(d.redirectHost)}</b>.${d.redirectIsLoopback ? ' <b>That is an app on your computer:</b> continue only if you just started connecting from it.' : ''}</p>` : ''}
 <p>Claude will act as the chosen person's assistant. It can look things up and prepare changes; requests it may submit are checked by the same rules as everyone's, and decisions that need a person stay with that person.</p>
 ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ''}
 <form method="post">
 <input type="hidden" name="handle" value="${esc(handle)}">
+${sealed ? `<input type="hidden" name="facts" value="${esc(sealed.facts)}"><input type="hidden" name="facts_sig" value="${esc(sealed.sig)}">` : ''}
 <fieldset style="border:0;padding:0;margin:0"><legend style="font-weight:600;margin-bottom:8px">Act for</legend>${who}</fieldset>
 <label class="pc" for="passcode">Demo passcode</label>
 <input id="passcode" name="passcode" type="password" autocomplete="current-password" required minlength="${MIN_PASSCODE}">

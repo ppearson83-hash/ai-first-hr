@@ -3,7 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.ts';
 import { ensureDemoTenant } from '../src/boot.ts';
-import { connectorIdentity, decideSignIn, signInPage, type ConnectorProps } from '../src/connector.ts';
+import { connectorIdentity, decideSignIn, openFacts, sealFacts, signInPage, type ConnectorProps } from '../src/connector.ts';
 import { world, type World } from './helpers.ts';
 
 const PASSCODE = 'correct horse battery';
@@ -16,8 +16,8 @@ before(async () => {
   app = createApp(() => w.db);
 });
 
-async function call(props: unknown, body: unknown, headers: Record<string, string> = {}) {
-  const ctx = { props, waitUntil() {}, passThroughOnException() {} };
+async function call(props: unknown, body: unknown, headers: Record<string, string> = {}, scope: string[] = ['hr']) {
+  const ctx = { props, auth: { scope }, waitUntil() {}, passThroughOnException() {} };
   const res = await app.request('/connector/mcp', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, {}, ctx as never);
   return { status: res.status, body: res.status === 202 ? null : ((await res.json()) as any) };
 }
@@ -42,6 +42,15 @@ describe('connector sign-in', () => {
     }
   });
 
+  it('a re-shown page states the same consent facts, and a forged seal does not', async () => {
+    const view = { clientName: 'Claude', redirectHost: 'claude.ai', redirectIsLoopback: false };
+    const sealed = await sealFacts(view, PASSCODE);
+    assert.deepEqual(await openFacts(sealed.facts, sealed.sig, PASSCODE), view);
+    const forged = JSON.stringify({ ...view, redirectHost: 'claude.ai.example' });
+    assert.equal(await openFacts(forged, sealed.sig, PASSCODE), null);
+    assert.match(signInPage(null, 'h', 'wrong'), /could not confirm which app asked/);
+  });
+
   it('escapes what the client registered', () => {
     const page = signInPage({ clientName: '<script>x</script>', redirectHost: 'claude.ai', redirectIsLoopback: false }, 'h"1');
     assert.ok(!page.includes('<script>x'));
@@ -61,6 +70,7 @@ describe('connector endpoint', () => {
   it('refuses a request without verified props, and ignores bearer tokens', async () => {
     assert.equal((await call(undefined, { jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
     assert.equal((await call(undefined, { jsonrpc: '2.0', id: 1, method: 'ping' }, { authorization: `Bearer ${w.a.tokens.admin}` })).status, 401);
+    assert.equal((await call(props, { jsonrpc: '2.0', id: 1, method: 'ping' }, {}, [])).status, 401, 'a token without the hr scope');
     assert.equal(connectorIdentity({ ...props, agent_id: null }), null);
     assert.equal(connectorIdentity({ ...props, tenant_id: "x' or 1=1" }), null);
   });

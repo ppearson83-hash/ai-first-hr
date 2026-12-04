@@ -10,7 +10,7 @@ import { resolveToken } from './auth.ts';
 import { handleMcp } from './mcp.ts';
 import { registry } from './registry.ts';
 import { demoSignIn } from './boot.ts';
-import { connectorIdentity } from './connector.ts';
+import { CONNECTOR_SCOPE, connectorIdentity } from './connector.ts';
 
 type Env = { Variables: { session: Session; db: Db } };
 
@@ -85,12 +85,16 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
   app.use('/connector/mcp', withDb);
   app.use('/connector/mcp', createMiddleware<Env>(async (c, next) => {
     let props: unknown;
+    let scope: unknown;
     try {
-      props = (c.executionCtx as unknown as { props?: unknown }).props;
+      const ctx = c.executionCtx as unknown as { props?: unknown; auth?: { scope?: unknown } };
+      props = ctx.props;
+      scope = ctx.auth?.scope;
     } catch {
       props = undefined;
     }
-    const id = connectorIdentity(props);
+    // The provider advertises the required scope but leaves enforcing it to us.
+    const id = Array.isArray(scope) && scope.includes(CONNECTOR_SCOPE) ? connectorIdentity(props) : null;
     if (!id) return c.json({ error: { code: 'UNAUTHENTICATED', message: 'connect through Claude to use this endpoint' } }, 401);
     try {
       c.set('session', await loadSession(c.get('db'), id));
