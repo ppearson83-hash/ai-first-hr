@@ -57,7 +57,7 @@ export async function handleMcp(db: Db, registry: Registry, session: Session, ms
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'ai-first-hr', version: '0.1.0' },
         instructions:
-          'HR system for one organisation. Call core_describe first. Every change previews by default (dry_run true): show the person the summary and explanation, and submit with dry_run false only after they agree.',
+          'HR system for one organisation. Call org_overview first to see who is here and what to try; core_describe lists every command. Every change previews by default (dry_run true): show the person the summary and explanation, and submit with dry_run false only after they agree.',
       });
     case 'ping':
       return reply({});

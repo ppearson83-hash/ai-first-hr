@@ -21,6 +21,10 @@ Workers Builds deploys `main` from GitHub; there is no deploy token in GitHub an
   steps such as approving leave stay previews. Grants and clients live in KV `ai-first-hr-oauth` (binding `OAUTH_KV`;
   tokens hashed, identity encrypted); access tokens last an hour, refresh tokens a week. `/connector/mcp` accepts only
   OAuth tokens; `/mcp` and `/api` accept only the server's own `hr_` tokens.
+- **What's in Demo Co.** `https://ai-first-hr.wdmap.workers.dev/` shows the invented people, teams, plan and rule,
+  what each person can do through Claude, and things to try; the sign-in page links to it. Once connected, the tool
+  `org_overview` gives the same tour live for the chosen person (their balance, their requests, requests waiting
+  for them), and the MCP instructions tell Claude to call it first.
 
 ## One-time setup (owner, in the browser)
 

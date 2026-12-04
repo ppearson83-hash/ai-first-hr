@@ -1,3 +1,4 @@
+import { demoPage, demoPageHeaders } from './demo-page.ts';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { createMiddleware } from 'hono/factory';
@@ -35,6 +36,8 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
   app.use('*', cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'mcp-protocol-version', 'mcp-session-id'], allowMethods: ['GET', 'POST', 'OPTIONS'], maxAge: 600 }));
 
   app.get('/health', (c) => c.json({ ok: true }));
+  // What is in the invented demo organisation and what to try. Public: it describes only the seed, no live data.
+  app.get('/', (c) => c.body(demoPage(new URL(c.req.url).origin), 200, demoPageHeaders()));
 
   const withDb = createMiddleware<Env>(async (c, next) => {
     const db = getDb(c.env);

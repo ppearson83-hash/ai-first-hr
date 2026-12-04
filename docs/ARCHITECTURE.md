@@ -56,7 +56,8 @@ Other MCP clients  ─────┘      │   /mcp  /api   └─ KV: tenant 
 
 - **Worker (TypeScript, Hono).** One deployment. Routes: `/mcp` (MCP over streamable HTTP), `/connector/mcp` (the
   same MCP server for Claude connectors, behind OAuth, D-011), `/api/commands/:id` (the same commands as JSON),
-  `/api/describe`, `/health`. Stateless; each request opens a transaction, sets the claims and
+  `/api/describe`, `/health`, and `/` (the public Demo Co page, written from the seed: who is in it and what to try).
+  Stateless; each request opens a transaction, sets the claims and
   runs one command.
 - **MCP first.** The MCP server lists one tool per command, generated from the registry, plus `describe`,
   `events_feed` and `explain`. The first front end is Claude itself: the server is added as a connector (OAuth sign-in, acting as

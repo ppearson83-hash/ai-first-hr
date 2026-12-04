@@ -133,6 +133,7 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ''}
 <input type="hidden" name="handle" value="${esc(handle)}">
 ${sealed ? `<input type="hidden" name="facts" value="${esc(sealed.facts)}"><input type="hidden" name="facts_sig" value="${esc(sealed.sig)}">` : ''}
 <fieldset style="border:0;padding:0;margin:0"><legend style="font-weight:600;margin-bottom:8px">Act for</legend>${who}</fieldset>
+<p style="font-size:14px"><a href="/" target="_blank" rel="noopener">See who is in Demo Co and what to try as each person</a></p>
 <label class="pc" for="passcode">Demo passcode</label>
 <input id="passcode" name="passcode" type="password" autocomplete="current-password" required minlength="${MIN_PASSCODE}">
 <div class="row"><button class="go" name="decision" value="approve">Connect</button><button name="decision" value="deny" formnovalidate>Cancel</button></div>
