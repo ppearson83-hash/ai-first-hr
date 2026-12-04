@@ -65,7 +65,8 @@ Neon's owner role (`neondb_owner`) is not a superuser: it has CREATEROLE, CREATE
 non-superuser that creates a role gets ADMIN on it but not SET, so the first run against Neon failed with "permission
 denied to set role app_user". CI used the `postgres` superuser and could not see it. Migration 0003 grants the
 migrating role SET on `app_user`, and CI's second run now connects as `neon_like`, a role with Neon's attributes, so
-role and grant mistakes fail in CI first. The owner bypasses RLS, so only seeds and migrations run as it; every
+role and grant mistakes fail in CI first. The grant needs ADMIN on `app_user`, which the role that first created it
+holds; run migrations as that same role. The owner bypasses RLS, so only seeds and migrations run as it; every
 request runs as `app_user` inside `withClaims`, and the leak test proves that path.
 
 ## D-010 The Worker migrates itself and opens a client per request (2026-12-04)

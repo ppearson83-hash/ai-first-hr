@@ -14,8 +14,12 @@ export const MIGRATION_NAME = /^\d{4}_[a-z0-9_]+\.sql$/;
  * so two processes (or two Worker isolates) starting at once apply each file exactly once.
  */
 export async function applyMigrations(db: Db, files: Migration[]): Promise<string[]> {
-  await db.exec(`create table if not exists schema_migration (
-    name text primary key, sha256 text not null, applied_at timestamptz not null default now())`);
+  await db.transaction(async (q) => {
+    // Under the lock too: two processes creating the table at once on an empty database can collide otherwise.
+    await q.query('select pg_advisory_xact_lock(7240001)');
+    await q.exec(`create table if not exists schema_migration (
+      name text primary key, sha256 text not null, applied_at timestamptz not null default now())`);
+  });
   const sorted = [...files].sort((x, y) => x.name.localeCompare(y.name));
   for (const f of sorted) if (!MIGRATION_NAME.test(f.name)) throw new Error(`bad migration name ${f.name}`);
   const ran: string[] = [];

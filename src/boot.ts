@@ -12,19 +12,27 @@ export const MIN_PASSCODE = 12;
 const DEMO_TOKEN_HOURS = 8;
 
 const ready = new Map<string, Promise<void>>();
+/** A boot that has not finished by then is dropped, so a cancelled first request cannot stall the isolate. */
+export const BOOT_TIMEOUT_MS = 25_000;
 
 /**
  * Brings a database up to date once per process (or Worker isolate), keyed by `key`: applies any new migrations, then,
  * when `demo` is on, creates the invented demo organisation if it does not exist yet. A failure is not cached, so
- * the next request tries again. Requests in the same isolate wait for the first one's work.
+ * the next request tries again, and so is one that takes longer than BOOT_TIMEOUT_MS (if the first request is cancelled
+ * its I/O never settles). Requests in the same isolate wait for the first one's work.
  */
 export function ensureReady(key: string, db: Db, migrations: Migration[], opts: { demo: boolean }): Promise<void> {
   let p = ready.get(key);
   if (!p) {
-    p = (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const work = (async () => {
       await applyMigrations(db, migrations);
       if (opts.demo) await ensureDemoTenant(db);
     })();
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('database setup did not finish in time; the next request retries')), BOOT_TIMEOUT_MS);
+    });
+    p = Promise.race([work, timeout]).finally(() => clearTimeout(timer));
     p.catch(() => ready.delete(key));
     ready.set(key, p);
   }

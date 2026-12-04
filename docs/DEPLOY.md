@@ -18,8 +18,10 @@ Workers Builds deploys `main` from GitHub; there is no deploy token in GitHub an
 ## One-time setup (owner, in the browser)
 
 1. Neon database `ai-first-hr-db` (London, free) was created through the Vercel Neon integration (Vercel → Storage).
-2. Cloudflare → Hyperdrive → Create: name `ai-first-hr`, paste the Neon connection string (the pooled
-   `DATABASE_URL` is fine). Put the config id in `wrangler.jsonc` (an id, not a secret).
+2. Cloudflare → Hyperdrive → Create: name `ai-first-hr`, paste Neon's direct connection string
+   (`DATABASE_URL_UNPOOLED`; Hyperdrive does its own pooling), and **turn caching off**: every read depends on
+   per-transaction role and claims the cache cannot see, so a cached result could cross tenants or outlive a revoked
+   token. Put the config id in `wrangler.jsonc` (an id, not a secret).
 3. Cloudflare → Workers → Create → Import a repository: `ppearson83-hash/ai-first-hr`, branch `main`, deploy command
    `npx wrangler deploy`.
 4. On the Worker → Settings → Variables and secrets: add secret `DEMO_PASSCODE`.
@@ -31,7 +33,9 @@ this repository or CI logs.
 
 - The Worker connects as Neon's owner role, which bypasses RLS. Every request still runs as `app_user` with claims
   (`withClaims`), which the leak test proves; a least-privilege login role for Hyperdrive is a later step.
-- Demo sign-in has no rate limit yet; use a long passcode.
+- Demo sign-in has no rate limit yet and expired tokens are not cleaned up; use a long passcode. Both come before
+  real tenants.
+- Postgres 16 or later (migration 0003 uses `pg_auth_members.set_option`); Neon runs 17/18.
 - Local Worker run: set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` to a local Postgres URL (it must
   include a password) and run `npx wrangler dev`. The `ai` binding needs a Cloudflare login, so remove it from a local
   copy of the config.
