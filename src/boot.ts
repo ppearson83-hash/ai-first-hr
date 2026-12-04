@@ -1,7 +1,7 @@
 import type { Db } from './core/db.ts';
 import { pgCode, withClaims } from './core/db.ts';
 import { applyMigrations, type Migration } from './db/apply.ts';
-import { seedTenant } from './db/seed.ts';
+import { DEMO_NAME, seedTenant } from './db/seed.ts';
 import { newToken, sha256Hex } from './auth.ts';
 
 export const DEMO_SLUG = 'demo';
@@ -44,7 +44,7 @@ export async function ensureDemoTenant(db: Db): Promise<void> {
   const [found] = await db.query('select 1 from tenant where slug = $1', [DEMO_SLUG]);
   if (!found) {
     try {
-      await seedTenant(db, 'Demo Co', DEMO_SLUG);
+      await seedTenant(db, DEMO_NAME, DEMO_SLUG);
     } catch (e) {
       if (pgCode(e) !== '23505') throw e;
     }
