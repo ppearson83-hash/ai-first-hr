@@ -67,3 +67,12 @@ denied to set role app_user". CI used the `postgres` superuser and could not see
 migrating role SET on `app_user`, and CI's second run now connects as `neon_like`, a role with Neon's attributes, so
 role and grant mistakes fail in CI first. The owner bypasses RLS, so only seeds and migrations run as it; every
 request runs as `app_user` inside `withClaims`, and the leak test proves that path.
+
+## D-010 The Worker migrates itself and opens a client per request (2026-12-04)
+
+Running migrations from GitHub Actions would need the database URL as a repository secret; deploying from Actions
+would need a Cloudflare token. Instead Workers Builds deploys, and the Worker applies new bundled migrations on its
+first request per isolate (advisory lock, checksums, one transaction per file). The only credential is the
+connection string inside Hyperdrive, which the owner pastes into Cloudflare. Workers may not reuse a connection across
+requests, so each request opens a postgres.js client to Hyperdrive and closes it after the response; Hyperdrive keeps
+the real connections to Neon warm.

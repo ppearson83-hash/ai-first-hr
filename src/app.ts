@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
 import { createMiddleware } from 'hono/factory';
 import type { Db } from './core/db.ts';
 import type { Session } from './core/command.ts';
@@ -7,17 +8,62 @@ import { loadSession, run } from './core/runner.ts';
 import { resolveToken } from './auth.ts';
 import { handleMcp } from './mcp.ts';
 import { registry } from './registry.ts';
+import { demoSignIn } from './boot.ts';
 
-type Env = { Variables: { session: Session } };
+type Env = { Variables: { session: Session; db: Db } };
 
-/** The HTTP surface. The same app runs in the Worker (Hyperdrive) and in Node (PGlite) for local use and tests. */
-export function createApp(getDb: (env: unknown) => Db) {
+export interface AppOptions {
+  /** Runs before each request that touches the database (the Worker applies migrations here, once per isolate). */
+  prepare?: (db: Db, env: unknown) => Promise<void>;
+  /** Called after the response with the request's database handle (the Worker closes its per-request client). */
+  release?: (db: Db) => Promise<void>;
+  /** The deployment's demo passcode; demo sign-in is off without one. */
+  demoPasscode?: (env: unknown) => string | undefined;
+}
+
+/**
+ * The HTTP surface. The same app runs in the Worker (Hyperdrive) and in Node (PGlite) for local use and tests.
+ * `getDb` is called once per request: the Worker opens a fresh client each time, because Workers may not reuse a
+ * connection across requests (Hyperdrive keeps the real connections warm).
+ */
+export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
   const app = new Hono<Env>();
+
+  // Bearer tokens, no cookies: any origin may call, which lets a Claude app or any client drive the API.
+  app.use('*', cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'mcp-protocol-version', 'mcp-session-id'], allowMethods: ['GET', 'POST', 'OPTIONS'], maxAge: 600 }));
 
   app.get('/health', (c) => c.json({ ok: true }));
 
-  const authenticate = createMiddleware<Env>(async (c, next) => {
+  const withDb = createMiddleware<Env>(async (c, next) => {
     const db = getDb(c.env);
+    c.set('db', db);
+    try {
+      if (opts.prepare) await opts.prepare(db, c.env);
+      await next();
+    } finally {
+      if (opts.release) {
+        const done = opts.release(db).catch(() => undefined);
+        try {
+          c.executionCtx.waitUntil(done);
+        } catch {
+          await done; // no execution context outside the Worker
+        }
+      }
+    }
+  });
+  app.use('/mcp', withDb);
+  app.use('/api/*', withDb);
+  app.use('/demo/*', withDb);
+
+  app.post('/demo/session', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const r = await demoSignIn(c.get('db'), opts.demoPasscode?.(c.env), body.passcode, body.persona);
+    if (!r.ok) return c.json({ error: { code: r.code, message: r.message } }, r.status);
+    return c.json(r);
+  });
+
+  const authenticate = createMiddleware<Env>(async (c, next) => {
+    const db = c.get('db');
     const id = await resolveToken(db, c.req.header('authorization'));
     if (!id) return c.json({ error: { code: 'UNAUTHENTICATED', message: 'send Authorization: Bearer <token>' } }, 401);
     try {
@@ -34,7 +80,7 @@ export function createApp(getDb: (env: unknown) => Db) {
   app.post('/mcp', async (c) => {
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== 'object') return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, 400);
-    const db = getDb(c.env);
+    const db = c.get('db');
     const session = c.get('session');
     if (Array.isArray(body)) {
       const out = (await Promise.all(body.map((m) => handleMcp(db, registry, session, m)))).filter(Boolean);
@@ -45,11 +91,11 @@ export function createApp(getDb: (env: unknown) => Db) {
   });
   app.get('/mcp', (c) => c.body(null, 405));
 
-  app.get('/api/describe', async (c) => c.json(await run(getDb(c.env), registry, c.get('session'), { command: 'core.describe' })));
+  app.get('/api/describe', async (c) => c.json(await run(c.get('db'), registry, c.get('session'), { command: 'core.describe' })));
 
   app.post('/api/commands/:id', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const res = await run(getDb(c.env), registry, c.get('session'), {
+    const res = await run(c.get('db'), registry, c.get('session'), {
       command: c.req.param('id'),
       input: body.input ?? {},
       dry_run: body.dry_run === false ? false : true,

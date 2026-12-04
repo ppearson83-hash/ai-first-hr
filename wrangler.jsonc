@@ -9,5 +9,9 @@
     { "binding": "HYPERDRIVE", "id": "00000000000000000000000000000000", "localConnectionString": "postgres://localhost:5432/hr" }
   ],
   "ai": { "binding": "AI" },
+  // Migrations are bundled as text; the Worker applies new ones on its first request (src/db/bundled.ts).
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": false }],
+  // DEMO=1 creates the invented demo organisation. DEMO_PASSCODE is a secret set in the Cloudflare dashboard, never here.
+  "vars": { "DEMO": "1" },
   "observability": { "enabled": true }
 }
