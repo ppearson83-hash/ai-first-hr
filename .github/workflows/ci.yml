@@ -1,5 +1,6 @@
 name: ci
-# One lean job. Type check, then every test (tenant leak test included) on PGlite and again on Postgres 16.
+# One lean job. Type check, then every test (tenant leak test included) on PGlite and again on Postgres 16,
+# connected as a role shaped like Neon's owner (not a superuser; CREATEROLE, CREATEDB, BYPASSRLS).
 on:
   pull_request:
   push:
@@ -31,7 +32,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - name: Tests on real Postgres (concurrency, drivers)
+      - name: Create a role shaped like Neon's owner
+        run: psql postgres://postgres@localhost:5432/postgres -c "create role neon_like login createrole createdb bypassrls"
+      - name: Tests on real Postgres as that role (concurrency, drivers, role grants)
         run: npm test
         env:
-          TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres
+          TEST_DATABASE_URL: postgres://neon_like@localhost:5432/postgres

@@ -58,3 +58,12 @@ PGlite is real Postgres compiled to WebAssembly: roles and RLS behave as on the 
 But it runs one transaction at a time and handles parameters differently from the production driver, so CI runs the
 same suite a second time on Postgres 16 (`TEST_DATABASE_URL`, each test file in its own new database). That run is
 what proves the concurrency tests and the postgres.js driver path. A release check will run it against a Neon branch.
+
+## D-009 The real-Postgres run connects as a role shaped like Neon's owner (2026-12-04)
+
+Neon's owner role (`neondb_owner`) is not a superuser: it has CREATEROLE, CREATEDB and BYPASSRLS. On Postgres 16+ a
+non-superuser that creates a role gets ADMIN on it but not SET, so the first run against Neon failed with "permission
+denied to set role app_user". CI used the `postgres` superuser and could not see it. Migration 0003 grants the
+migrating role SET on `app_user`, and CI's second run now connects as `neon_like`, a role with Neon's attributes, so
+role and grant mistakes fail in CI first. The owner bypasses RLS, so only seeds and migrations run as it; every
+request runs as `app_user` inside `withClaims`, and the leak test proves that path.
