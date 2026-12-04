@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { moduleEntities } from '../modules/entities.ts';
 
 /**
  * The self-describing schema: one typed, described definition per table the application reads. `describe` returns
@@ -10,9 +11,11 @@ const date = (d: string) => z.string().describe(`${d} (YYYY-MM-DD).`);
 const ts = (d: string) => z.string().describe(`${d} (timestamp).`);
 /** Nullable, keeping the description on the outer schema so JSON Schema shows it. */
 const n = <T extends z.ZodTypeAny>(s: T) => s.nullable().describe(s.description ?? '');
+/** Roles a person can hold. Managers are not a role: a manager is whoever a team names. */
+export const ROLES = ['employee', 'hr_admin', 'recruiter', 'reward_admin', 'payroll_admin', 'learning_admin', 'people_analyst'] as const;
 const tenant = uuid('The organisation this row belongs to. Set by the server; never visible across organisations.');
 
-export const entities = {
+export const coreEntities = {
   tenant: z.object({
     id: uuid('Organisation id.'),
     tenant_id: uuid('Same as id; lets the standard tenant policy apply.'),
@@ -25,7 +28,7 @@ export const entities = {
     id: uuid('Person id.'),
     display_name: z.string().describe('Name shown to colleagues.'),
     work_email: z.string().describe('Work email address, unique in the organisation.'),
-    roles: z.array(z.enum(['employee', 'hr_admin'])).describe('Roles: employee (everyone), hr_admin (people administration).'),
+    roles: z.array(z.enum(ROLES)).describe('Roles: employee (everyone), hr_admin (people administration), recruiter, reward_admin, payroll_admin, learning_admin, people_analyst.'),
     created_at: ts('When the person was added'),
   }).describe('A person in the organisation.'),
   org_unit: z.object({
@@ -161,6 +164,36 @@ export const entities = {
     note: z.string().nullable().describe('Why the line was written.'),
     created_at: ts('When written'),
   }).describe('Append-only leave lines; the balance is their sum.'),
+  task: z.object({
+    tenant_id: tenant,
+    id: uuid('Task id.'),
+    assignee_person_id: uuid('Person the task is for.'),
+    about_person_id: n(uuid('Person the task is about, if any (they do not see it unless they are the assignee).')),
+    module: z.string().describe('Module that opened the task, such as growth.'),
+    kind: z.string().describe('What kind of work, such as leave.approve or feedback.give.'),
+    title: z.string().describe('What needs doing, in plain words.'),
+    detail: z.string().nullable().describe('More context for the person or their assistant.'),
+    action: z.record(z.string(), z.unknown()).nullable().describe('The command that does the work and suggested input: {command, input}.'),
+    source_event_id: n(uuid('Event that opened the task; undoing it cancels the task.')),
+    due_date: n(date('When it should be done by')),
+    status: z.enum(['open', 'done', 'dismissed', 'cancelled']).describe('open until done or dismissed by the person, or cancelled by an undo.'),
+    closed_by: n(uuid('Person who closed it.')),
+    closed_note: z.string().nullable().describe('Note left when it was closed.'),
+    closed_at: n(ts('When it was closed')),
+    created_at: ts('When it was opened'),
+  }).describe('Shared inbox item: work any module puts in front of a named person.'),
 } as const;
 
-export type EntityName = keyof typeof entities;
+function merge(): Record<string, z.ZodObject> {
+  const all: Record<string, z.ZodObject> = { ...coreEntities };
+  for (const [mod, es] of Object.entries(moduleEntities)) {
+    for (const [name, e] of Object.entries(es)) {
+      if (name in all) throw new Error(`module ${mod} redefines record type ${name}`);
+      all[name] = e;
+    }
+  }
+  return all;
+}
+
+/** Core record types plus every module's. test/schema.test.ts checks this matches the database exactly. */
+export const entities = merge();

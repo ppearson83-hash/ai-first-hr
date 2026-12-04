@@ -1,3 +1,4 @@
+import { architecturePage, architecturePageHeaders } from './architecture-page.ts';
 import { demoPage, demoPageHeaders } from './demo-page.ts';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -8,12 +9,19 @@ import type { Session } from './core/command.ts';
 import { CommandError } from './core/command.ts';
 import { loadSession, run } from './core/runner.ts';
 import { resolveToken } from './auth.ts';
-import { handleMcp } from './mcp.ts';
-import { registry } from './registry.ts';
+import { handleMcp, type Surface } from './mcp.ts';
+import { registry, surfaceOf } from './registry.ts';
+import { modules } from './modules/index.ts';
 import { demoSignIn } from './boot.ts';
 import { CONNECTOR_SCOPE, connectorIdentity } from './connector.ts';
 
 type Env = { Variables: { session: Session; db: Db } };
+
+/** One MCP surface per module: its own commands plus the core ones. */
+export const surfaces = new Map<string, Surface>(modules.map((m) => [m.id, {
+  id: m.id, title: m.title, summary: m.summary,
+  commands: new Set([...surfaceOf].filter(([, s]) => s === m.id || s === 'core').map(([c]) => c)),
+}]));
 
 export interface AppOptions {
   /** Runs before each request that touches the database (the Worker applies migrations here, once per isolate). */
@@ -38,6 +46,7 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
   app.get('/health', (c) => c.json({ ok: true }));
   // What is in the invented demo organisation and what to try. Public: it describes only the seed, no live data.
   app.get('/', (c) => c.body(demoPage(new URL(c.req.url).origin), 200, demoPageHeaders()));
+  app.get('/architecture', (c) => c.body(architecturePage(new URL(c.req.url).origin), 200, architecturePageHeaders()));
 
   const withDb = createMiddleware<Env>(async (c, next) => {
     const db = getDb(c.env);
@@ -57,6 +66,7 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
     }
   });
   app.use('/mcp', withDb);
+  app.use('/mcp/*', withDb);
   app.use('/api/*', withDb);
   app.use('/demo/*', withDb);
 
@@ -80,13 +90,13 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
     await next();
   });
   app.use('/mcp', authenticate);
+  app.use('/mcp/*', authenticate);
   app.use('/api/*', authenticate);
 
   // The Claude connector's endpoint. The OAuth provider in front of the Worker (src/worker.ts) only lets a request
   // through here with a valid access token, and hands over the grant's identity as ctx.props. Nothing else can set
   // props, so without them the request is refused; a bearer token is never accepted here.
-  app.use('/connector/mcp', withDb);
-  app.use('/connector/mcp', createMiddleware<Env>(async (c, next) => {
+  const connectorAuth = createMiddleware<Env>(async (c, next) => {
     let props: unknown;
     let scope: unknown;
     try {
@@ -106,24 +116,36 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
       throw e;
     }
     await next();
-  }));
+  });
+  app.use('/connector/mcp', withDb);
+  app.use('/connector/mcp', connectorAuth);
+  app.use('/connector/mcp/*', withDb);
+  app.use('/connector/mcp/*', connectorAuth);
 
   const mcp = async (c: Context<Env>) => {
+    // /mcp/<module> and /connector/mcp/<module> serve one module's surface; the bare paths serve every tool.
+    const mod = c.req.param('module');
+    const surface = mod ? surfaces.get(mod) : undefined;
+    if (mod && !surface) return c.json({ error: { code: 'UNKNOWN_MODULE', message: `no module ${mod}; modules: ${[...surfaces.keys()].join(', ')}` } }, 404);
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== 'object') return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, 400);
     const db = c.get('db');
     const session = c.get('session');
     if (Array.isArray(body)) {
-      const out = (await Promise.all(body.map((m) => handleMcp(db, registry, session, m)))).filter(Boolean);
+      const out = (await Promise.all(body.map((m) => handleMcp(db, registry, session, m, surface)))).filter(Boolean);
       return out.length ? c.json(out) : c.body(null, 202);
     }
-    const out = await handleMcp(db, registry, session, body);
+    const out = await handleMcp(db, registry, session, body, surface);
     return out ? c.json(out) : c.body(null, 202);
   };
   app.post('/mcp', mcp);
   app.post('/connector/mcp', mcp);
   app.get('/mcp', (c) => c.body(null, 405));
   app.get('/connector/mcp', (c) => c.body(null, 405));
+  app.post('/mcp/:module', mcp);
+  app.post('/connector/mcp/:module', mcp);
+  app.get('/mcp/:module', (c) => c.body(null, 405));
+  app.get('/connector/mcp/:module', (c) => c.body(null, 405));
 
   app.get('/api/describe', async (c) => c.json(await run(c.get('db'), registry, c.get('session'), { command: 'core.describe' })));
 

@@ -1,6 +1,7 @@
 import type { Db } from './core/db.ts';
 import { pgCode, withClaims } from './core/db.ts';
 import { applyMigrations, type Migration } from './db/apply.ts';
+import { ensureDemoOrg } from './db/demo.ts';
 import { DEMO_NAME, seedTenant } from './db/seed.ts';
 import { newToken, sha256Hex } from './auth.ts';
 
@@ -49,6 +50,7 @@ export async function ensureDemoTenant(db: Db): Promise<void> {
       if (pgCode(e) !== '23505') throw e;
     }
   }
+  await ensureDemoOrg(db, DEMO_SLUG);
   await ensureDemoAssistants(db);
 }
 

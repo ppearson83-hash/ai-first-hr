@@ -19,8 +19,20 @@ interface JsonRpc {
   params?: Record<string, unknown>;
 }
 
-export function listTools(registry: Registry) {
-  return [...registry.values()].map((c) => {
+/**
+ * A module's own MCP surface (/mcp/<module>): only that module's tools plus the core ones (describe, explain, undo,
+ * events, tasks). Every call still goes through the one runner, so identity, agent limits, dry run, rules, the event
+ * log and undo are the same whichever surface a client connected to.
+ */
+export interface Surface {
+  id: string;
+  title: string;
+  summary: string;
+  commands: Set<string>;
+}
+
+export function listTools(registry: Registry, surface?: Surface) {
+  return [...registry.values()].filter((c) => !surface || surface.commands.has(c.id)).map((c) => {
     const schema = jsonSchemaOf(c.input) as { properties?: Record<string, unknown>; required?: string[] };
     const properties = { ...(schema.properties ?? {}) };
     if (c.tier !== 'query') {
@@ -46,7 +58,7 @@ function toolResult(res: RunResult) {
   };
 }
 
-export async function handleMcp(db: Db, registry: Registry, session: Session, msg: JsonRpc): Promise<object | null> {
+export async function handleMcp(db: Db, registry: Registry, session: Session, msg: JsonRpc, surface?: Surface): Promise<object | null> {
   const reply = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id ?? null, result });
   const fail = (code: number, message: string) => ({ jsonrpc: '2.0', id: msg.id ?? null, error: { code, message } });
   if (msg.id === undefined) return null; // a notification, such as notifications/initialized
@@ -55,17 +67,18 @@ export async function handleMcp(db: Db, registry: Registry, session: Session, ms
       return reply({
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'ai-first-hr', version: '0.1.0' },
+        serverInfo: { name: surface ? `ai-first-hr/${surface.id}` : 'ai-first-hr', version: '0.1.0' },
         instructions:
+          (surface ? `${surface.title}: ${surface.summary} This is one module's tools; the full set is at /mcp. ` : '') +
           'HR system for one organisation. Call org_overview first to see who is here and what to try; core_describe lists every command. Every change previews by default (dry_run true): show the person the summary and explanation, and submit with dry_run false only after they agree.',
       });
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: listTools(registry) });
+      return reply({ tools: listTools(registry, surface) });
     case 'tools/call': {
       const name = String(msg.params?.name ?? '');
-      const def = [...registry.values()].find((c) => toolName(c.id) === name);
+      const def = [...registry.values()].find((c) => toolName(c.id) === name && (!surface || surface.commands.has(c.id)));
       if (!def) return fail(-32602, `unknown tool ${name}`);
       const { dry_run, idempotency_key, rationale, ...input } = (msg.params?.arguments ?? {}) as Record<string, unknown>;
       const res = await run(db, registry, session, {

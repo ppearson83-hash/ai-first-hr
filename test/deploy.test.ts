@@ -30,8 +30,11 @@ async function ping(token: string) {
 describe('Worker boot', () => {
   it('bundles exactly the migrations in db/migrations', async () => {
     const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
-    const src = await readFile(new URL('../src/db/bundled.ts', import.meta.url), 'utf8');
-    const imported = [...src.matchAll(/from '\.\.\/\.\.\/db\/migrations\/([^']+)'/g)].map((m) => m[1]).sort();
+    const mods = (await readdir(new URL('../src/modules/', import.meta.url), { withFileTypes: true })).filter((d) => d.isDirectory());
+    const srcs = [await readFile(new URL('../src/db/bundled.ts', import.meta.url), 'utf8')];
+    for (const d of mods) srcs.push(await readFile(new URL(`../src/modules/${d.name}/migrations.ts`, import.meta.url), 'utf8'));
+    const src = srcs.join('\n');
+    const imported = [...src.matchAll(/from '(?:\.\.\/)+db\/migrations\/([^']+)'/g)].map((m) => m[1]).sort();
     const named = [...src.matchAll(/name: '([^']+)'/g)].map((m) => m[1]).sort();
     assert.deepEqual(imported, files);
     assert.deepEqual(named, files);
@@ -96,5 +99,38 @@ describe('CORS', () => {
     assert.equal(res.status, 204);
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/);
+  });
+});
+
+describe('Demo Co is rich enough to show every module', () => {
+  it('adds departments and invented people once, keeps the three sign-in people, and gives everyone an assistant', async () => {
+    const { DEMO_TEAMS } = await import('../src/db/demo.ts');
+    await Promise.all([ensureDemoTenant(w.db), ensureDemoTenant(w.db)]);
+    await ensureDemoTenant(w.db);
+    const [t] = await w.db.query<{ id: string }>('select id from tenant where slug = $1', [DEMO_SLUG]);
+    const expected = 3 + DEMO_TEAMS.reduce((n, team) => n + team.people.length, 0);
+    assert.ok(expected >= 30);
+    assert.equal(await w.count('person', 'tenant_id = $1', [t.id]), expected);
+    assert.equal(await w.count('employment', 'tenant_id = $1', [t.id]), expected);
+    assert.equal(await w.count('org_unit', 'tenant_id = $1', [t.id]), 1 + DEMO_TEAMS.length);
+    assert.equal(await w.count('agent', 'tenant_id = $1', [t.id]), expected);
+    assert.equal(await w.count('leave_ledger', "tenant_id = $1 and entry_type = 'grant'", [t.id]), expected);
+    for (const e of ['avery', 'morgan', 'emery']) assert.equal(await w.count('person', 'work_email = $1', [`${e}@${DEMO_SLUG}.example`]), 1);
+    // Every team but the top one has a manager, and Apps and Platform sit under Engineering.
+    assert.equal(await w.count('org_unit', 'tenant_id = $1 and parent_id is not null and manager_person_id is null', [t.id]), 0);
+    assert.equal(await w.count('org_unit', `tenant_id = $1 and name in ('Apps', 'Platform') and parent_id = (select id from org_unit where tenant_id = $1 and name = 'Engineering')`, [t.id]), 2);
+  });
+});
+
+describe('architecture page', () => {
+  it('is public, lists every module surface, and is linked from the home page', async () => {
+    const { modules } = await import('../src/modules/index.ts');
+    const res = await app.request('/architecture');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+    const html = await res.text();
+    for (const m of modules) assert.ok(html.includes(`/mcp/${m.id}`), `${m.id} missing`);
+    assert.ok(!/<script/i.test(html));
+    assert.ok((await (await app.request('/')).text()).includes('href="/architecture"'));
   });
 });
