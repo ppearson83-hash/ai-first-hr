@@ -54,11 +54,13 @@ Other MCP clients  ─────┘      │   /mcp  /api   └─ KV: tenant 
                  Cron trigger + Cloudflare Workflows: scheduled jobs, long processes, outbox relay
 ```
 
-- **Worker (TypeScript, Hono).** One deployment. Routes: `/mcp` (MCP over streamable HTTP), `/api/commands/:id` (the
-  same commands as JSON), `/api/describe`, `/health`. Stateless; each request opens a transaction, sets the claims and
+- **Worker (TypeScript, Hono).** One deployment. Routes: `/mcp` (MCP over streamable HTTP), `/connector/mcp` (the
+  same MCP server for Claude connectors, behind OAuth, D-011), `/api/commands/:id` (the same commands as JSON),
+  `/api/describe`, `/health`. Stateless; each request opens a transaction, sets the claims and
   runs one command.
 - **MCP first.** The MCP server lists one tool per command, generated from the registry, plus `describe`,
-  `events_feed` and `explain`. The first front end is a Claude app (an artifact) that drives this MCP server, so users
+  `events_feed` and `explain`. The first front end is Claude itself: the server is added as a connector (OAuth sign-in, acting as
+  the person's assistant agent), and a Claude app (an artifact) drives it through that connector, so users
   get Claude's reasoning over their own data while the server stays the system of record. A plain React app for
   people without Claude comes later and calls the same `/api/commands`.
 - **Postgres (Neon free tier) through Hyperdrive.** Neon gives branching per PR and does not pause a project the way

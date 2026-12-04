@@ -1,5 +1,5 @@
 import type { Db } from './core/db.ts';
-import { pgCode } from './core/db.ts';
+import { pgCode, withClaims } from './core/db.ts';
 import { applyMigrations, type Migration } from './db/apply.ts';
 import { seedTenant } from './db/seed.ts';
 import { newToken, sha256Hex } from './auth.ts';
@@ -42,16 +42,46 @@ export function ensureReady(key: string, db: Db, migrations: Migration[], opts: 
 /** Creates the demo organisation once. Runs as the owner; two isolates racing is settled by the unique slug. */
 export async function ensureDemoTenant(db: Db): Promise<void> {
   const [found] = await db.query('select 1 from tenant where slug = $1', [DEMO_SLUG]);
-  if (found) return;
-  try {
-    await seedTenant(db, 'Demo Co', DEMO_SLUG);
-  } catch (e) {
-    if (pgCode(e) !== '23505') throw e;
+  if (!found) {
+    try {
+      await seedTenant(db, 'Demo Co', DEMO_SLUG);
+    } catch (e) {
+      if (pgCode(e) !== '23505') throw e;
+    }
   }
+  await ensureDemoAssistants(db);
+}
+
+/**
+ * Every demo person gets an assistant agent acting for them, so Claude (connected as a connector) always works as an
+ * agent for a named person, never as itself. Idempotent; a race is settled by the per-owner unique name.
+ */
+export async function ensureDemoAssistants(db: Db): Promise<void> {
+  const [t] = await db.query<{ id: string }>('select id from tenant where slug = $1', [DEMO_SLUG]);
+  if (!t) return;
+  await withClaims(db, { tenant_id: t.id }, async (q) => {
+    await q.query(
+      `insert into agent (name, owner_person_id, allowed_commands, daily_limit)
+       select 'assistant for ' || p.display_name, p.id, '{*}', 200 from person p
+        where p.tenant_id = $1 and not exists (select 1 from agent a where a.tenant_id = p.tenant_id and a.owner_person_id = p.id)
+       on conflict do nothing`, [t.id]);
+  }, { asApp: false });
+}
+
+const PERSONA_EMAIL: Record<DemoPersona, string> = { admin: 'avery', manager: 'morgan', employee: 'emery', agent: 'emery' };
+
+/** The demo person a persona names, and that person's assistant agent. Owner connection, demo organisation only. */
+export async function demoIdentity(db: Db, persona: DemoPersona): Promise<{ tenant_id: string; person_id: string; agent_id: string; display_name: string } | null> {
+  const [row] = await db.query<{ tenant_id: string; person_id: string; agent_id: string; display_name: string }>(
+    `select p.tenant_id, p.id as person_id, a.id as agent_id, p.display_name
+       from person p join tenant t on t.id = p.tenant_id
+       join lateral (select id from agent where tenant_id = p.tenant_id and owner_person_id = p.id order by name limit 1) a on true
+      where t.slug = $1 and p.work_email = $2`, [DEMO_SLUG, `${PERSONA_EMAIL[persona]}@${DEMO_SLUG}.example`]);
+  return row ?? null;
 }
 
 /** Compares two strings without leaking where they differ (both are hashed first, so lengths match). */
-async function sameSecret(a: string, b: string): Promise<boolean> {
+export async function sameSecret(a: string, b: string): Promise<boolean> {
   const [x, y] = await Promise.all([sha256Hex(a), sha256Hex(b)]);
   let diff = 0;
   for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
@@ -76,7 +106,7 @@ export async function demoSignIn(db: Db, configured: string | undefined, passcod
     return { ok: false, status: 422, code: 'BAD_PERSONA', message: `persona must be one of ${DEMO_PERSONAS.join(', ')}` };
   }
   const p = persona as DemoPersona;
-  const email = { admin: 'avery', manager: 'morgan', employee: 'emery', agent: 'emery' }[p] + `@${DEMO_SLUG}.example`;
+  const email = `${PERSONA_EMAIL[p]}@${DEMO_SLUG}.example`;
   // Owner connection: reads the demo organisation by slug, then writes one hashed token. Nothing else is touched.
   return db.transaction(async (q) => {
     const [who] = await q.query<{ tenant_id: string; person_id: string; display_name: string }>(
