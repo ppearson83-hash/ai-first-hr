@@ -4,7 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx src/local.ts",
     "test": "node --import tsx --test --test-timeout=120000 --test-reporter=spec test/*.test.ts",
@@ -21,6 +23,7 @@
     "@hono/node-server": "2.1.8",
     "@types/node": "22.19.1",
     "tsx": "4.23.15",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "wrangler": "4.165.0"
   }
 }

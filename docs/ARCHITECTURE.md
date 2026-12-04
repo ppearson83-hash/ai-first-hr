@@ -62,7 +62,7 @@ Other MCP clients  ─────┘      │   /mcp  /api   └─ KV: tenant 
   get Claude's reasoning over their own data while the server stays the system of record. A plain React app for
   people without Claude comes later and calls the same `/api/commands`.
 - **Postgres (Neon free tier) through Hyperdrive.** Neon gives branching per PR and does not pause a project the way
-  Supabase's free tier does; Hyperdrive pools connections and caches reads at the edge. `pgvector` holds per-tenant
+  Supabase's free tier does; Hyperdrive pools connections (its query cache stays off: reads depend on per-transaction claims). `pgvector` holds per-tenant
   policy documents and case memory for the assistant, under the same RLS.
 - **Auth.** Better Auth in the Worker (free, no external service) for people; agents get their own tokens tied to an
   `agent` row and a person. In the first slice, tokens are opaque bearer tokens stored as SHA-256 hashes.

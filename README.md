@@ -29,8 +29,10 @@ curl -s localhost:8787/mcp -H "authorization: Bearer $TOKEN" -H 'content-type: a
 npm run check      # type check + every test, including the tenant leak test
 ```
 
+Deploying (Cloudflare Workers Builds + Neon through Hyperdrive, no secrets in the repo): see docs/DEPLOY.md.
+
 Tests run on PGlite (real Postgres in WebAssembly), so there is nothing to install. Set `TEST_DATABASE_URL` to a
-superuser URL of a real Postgres to run the same tests there (CI does both).
+URL of a real Postgres (a role with CREATEDB, CREATEROLE and BYPASSRLS, like Neon's owner) to run the same tests there (CI does both).
 
 ## Layout
 

@@ -5,9 +5,13 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "hyperdrive": [
-    // Set the real id when the Neon database and Hyperdrive config exist (docs/DEPLOY.md). Not a secret.
-    { "binding": "HYPERDRIVE", "id": "00000000000000000000000000000000", "localConnectionString": "postgres://localhost:5432/hr" }
+    // Hyperdrive config "ai-first-hr" (caching off) in front of Neon ai-first-hr-db. An id, not a secret.
+    { "binding": "HYPERDRIVE", "id": "18812d75510244399d3c1f6b50b01474", "localConnectionString": "postgres://localhost:5432/hr" }
   ],
   "ai": { "binding": "AI" },
+  // Migrations are bundled as text; the Worker applies new ones on its first request (src/db/bundled.ts).
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": false }],
+  // DEMO=1 creates the invented demo organisation. DEMO_PASSCODE is a secret set in the Cloudflare dashboard, never here.
+  "vars": { "DEMO": "1" },
   "observability": { "enabled": true }
 }
