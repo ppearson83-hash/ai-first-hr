@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CommandError, check, defineCommand, found } from '../core/command.ts';
 import { id } from '../schema/types.ts';
+import { resolveApprover } from './leave.ts';
 
 export const createUnit = defineCommand({
   id: 'org.create_unit',
@@ -86,15 +87,16 @@ export const createUnit = defineCommand({
 });
 
 /** Things to try, by what the signed-in person can do. Plain sentences a person can paste into Claude. */
-export function suggestedPrompts(p: { hr_admin: boolean; manages: boolean; via_agent: boolean }): string[] {
+export function suggestedPrompts(p: { hr_admin: boolean; manages: boolean; via_agent: boolean; has_approver: boolean }): string[] {
   const out = [
     'How much time off do I have left?',
     'Book next Thursday and Friday off.',
-    'Ask for two weeks off in August and tell me who has to approve it.',
-    'Why was my last request approved or sent to my manager?',
+    'Show me the org chart with everyone\'s job title.',
   ];
+  if (p.has_approver) out.push('Ask for two weeks off in August and tell me who has to approve it.', 'Why was my last request approved or sent to my manager?');
+  else out.push('What happens if I ask for more than five days off? (Nobody is above me to approve it.)');
   if (p.manages) out.push('Which time off requests are waiting for me?', 'Show me what approving the oldest one would do.');
-  if (p.hr_admin) out.push('Show me the org chart with everyone\'s job title.', 'Show me Emery Employee\'s leave balance line by line.', 'Prepare hiring Jordan Example as a Designer in Engineering from the first Monday of next month.', 'Prepare a new Design team managed by Morgan Manager.');
+  if (p.hr_admin) out.push('Show me Emery Employee\'s leave balance line by line.', 'Prepare hiring Jordan Example as a Designer in Engineering from the first Monday of next month.', 'Prepare a new Design team managed by Morgan Manager.');
   if (p.via_agent) out.push('What can you do for me, and what has to stay with a person?');
   return out;
 }
@@ -113,7 +115,7 @@ export const overview = defineCommand({
     const people = await ctx.q.query<{ id: string; display_name: string; roles: string[]; title: string | null; team_id: string | null }>(
       `select p.id, p.display_name, p.roles, e.title, e.org_unit_id as team_id from person p
          left join lateral (select title, org_unit_id from employment
-                             where person_id = p.id and rescinded_at is null and (end_date is null or end_date >= $1::date)
+                             where person_id = p.id and rescinded_at is null and start_date <= $1::date and (end_date is null or end_date >= $1::date)
                              order by start_date limit 1) e on true
         order by p.display_name`,
       [ctx.today],
@@ -150,12 +152,14 @@ export const overview = defineCommand({
     const hr_admin = ctx.session.roles.includes('hr_admin');
     const manages = units.some((u) => u.manager_person_id === me);
     const via_agent = Boolean(ctx.session.agent_id);
+    const approver = self?.team_id ? await resolveApprover(ctx, self.team_id, me) : null;
+    const has_approver = Boolean(approver);
     const days = (r: Req) => ({ ...r, days: Number(r.days) });
     return {
       summary: `${org?.name ?? 'This organisation'}: ${people.length} people in ${units.length} teams. You are ${self?.display_name ?? 'unknown'}${self?.title ? `, ${self.title}` : ''}.`,
       changes: [],
       explanation: {
-        summary: 'Everyone sees the directory and teams; balances and requests are only your own, plus requests you approve, or all of them as an HR admin.',
+        summary: 'Everyone sees the directory and teams; balances and requests here are only your own, plus requests waiting for you. An HR admin can see anyone\'s balance with leave_balance.',
         decision: 'Shown',
         checks: [],
       },
@@ -175,7 +179,8 @@ export const overview = defineCommand({
         your_balance: Object.fromEntries(balances.map((b) => [b.plan, Number(b.days)])),
         your_requests: mine.map(days),
         waiting_for_you: waiting.map(days),
-        try_asking: suggestedPrompts({ hr_admin, manages, via_agent }),
+        approver: approver?.display_name ?? null,
+        try_asking: suggestedPrompts({ hr_admin, manages, via_agent, has_approver }),
       },
     };
   },

@@ -50,10 +50,23 @@ describe('org.overview', () => {
     assert.ok(m.try_asking.some((t: string) => /waiting for me/.test(t)));
     const a = await tour('admin');
     assert.deepEqual(a.waiting_for_you, [], 'the admin is not the approver');
+    assert.deepEqual(a.your_requests, [], "an HR admin's tour shows only their own requests");
+    assert.deepEqual(a.your_balance, { PTO: 25 }, "an HR admin's tour shows only their own balance");
     assert.ok(a.try_asking.some((t: string) => /hiring/i.test(t)));
     const other = (await w.run(await w.as(w.b, 'manager'), { command: 'org.overview' })).data as any;
     assert.deepEqual(other.waiting_for_you, []);
     assert.equal(other.organisation, 'Beta Demo');
+  });
+
+  it('does not promise a manager to someone with nobody above them', async () => {
+    const a = await tour('admin');
+    assert.equal(a.approver, null);
+    assert.ok(!a.try_asking.some((t: string) => /who has to approve|my manager/.test(t)));
+    assert.ok(a.try_asking.some((t: string) => /Nobody is above me/.test(t)));
+    const r = await w.run(await w.as(w.a, 'admin'), { command: 'leave.request', input: { plan_code: 'PTO', start_date: '2027-07-05', end_date: '2027-07-16' } });
+    assert.equal(r.ok, false);
+    assert.equal(r.error!.code, 'NO_OTHER_APPROVER');
+    assert.equal((await tour('employee')).approver, SEED_PEOPLE.manager.name);
   });
 
   it('tells an assistant agent what it may and may not do', async () => {

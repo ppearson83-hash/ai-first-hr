@@ -14,11 +14,13 @@ export const LEAVE_AUTO_RULE = {
 
 /** The invented people every seeded organisation starts with. The demo page is written from this list too. */
 export const SEED_PEOPLE = {
-  admin: { name: 'Avery Admin', email: 'avery', roles: ['employee', 'hr_admin'], title: 'People Lead', team: 'top' },
-  manager: { name: 'Morgan Manager', email: 'morgan', roles: ['employee'], title: 'Engineering Manager', team: 'top' },
-  employee: { name: 'Emery Employee', email: 'emery', roles: ['employee'], title: 'Engineer', team: 'Engineering' },
+  admin: { name: 'Avery Admin', email: 'avery', roles: ['employee', 'hr_admin'], title: 'People Lead' },
+  manager: { name: 'Morgan Manager', email: 'morgan', roles: ['employee'], title: 'Engineering Manager' },
+  employee: { name: 'Emery Employee', email: 'emery', roles: ['employee'], title: 'Engineer' },
 } as const;
 export const SEED_TEAM = 'Engineering';
+/** Name of the demo organisation the Worker creates. */
+export const DEMO_NAME = 'Demo Co';
 export const SEED_PLAN = { code: 'PTO', name: 'Paid time off', annual_days: 25 } as const;
 export const SEED_RULE = { id: 'LEAVE-AUTO', title: 'Approve short time off inside the balance' } as const;
 
