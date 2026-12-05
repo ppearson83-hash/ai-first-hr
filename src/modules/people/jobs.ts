@@ -16,11 +16,13 @@ interface EmpRow { id: string; person_id: string; display_name: string; org_unit
 
 /** The person's current employment, locked. */
 async function currentJob(ctx: Ctx, person_id: string, lock: boolean): Promise<EmpRow> {
-  return found((await ctx.q.query<EmpRow>(
+  const rows = await ctx.q.query<EmpRow>(
     `select e.id, e.person_id, p.display_name, e.org_unit_id, u.name as team, e.title, e.start_date::text
        from employment e join person p on p.id = e.person_id join org_unit u on u.id = e.org_unit_id
       where e.person_id = $1 and e.rescinded_at is null and e.start_date <= $2::date and (e.end_date is null or e.end_date >= $2::date)
-      order by e.start_date desc limit 1 ${lock ? 'for update of e' : ''}`, [person_id, ctx.today]))[0], 'current employment');
+      order by e.start_date desc ${lock ? 'for update of e' : ''}`, [person_id, ctx.today]);
+  if (rows.length > 1) throw new CommandError('AMBIGUOUS', `${rows[0].display_name} has ${rows.length} current jobs; change them one at a time through HR`);
+  return found(rows[0], 'current employment');
 }
 
 const changeInput = z.object({
@@ -83,6 +85,7 @@ export const changeJob = defineCommand({
   roles: ['hr_admin'],
   input: changeInput,
   async plan(ctx, input) {
+    if (input.person_id === ctx.session.person_id) throw new CommandError('FORBIDDEN', 'you cannot change your own job; another HR admin does that');
     const c = await planChange(ctx, input, true);
     return {
       summary: `${c.emp.display_name}: ${input.kind.replace('_', ' ')} to ${c.to_title} in ${c.to_team}, from ${c.effective}`,
@@ -119,8 +122,15 @@ export const changeJob = defineCommand({
         'select id, employment_id, from_title, to_title, from_org_unit_id, to_org_unit_id, undone_at from job_change where id = $1 for update',
         [event.payload.job_change_id]))[0], 'job change');
       if (jc.undone_at) throw new CommandError('ALREADY_UNDONE', 'the change is already undone');
+      if (event.subject_person_id === ctx.session.person_id) throw new CommandError('FORBIDDEN', 'you cannot undo a change to your own job; another HR admin does that');
+      // Undo only the latest standing change, so the history always matches the job.
+      const [later] = await ctx.q.query(
+        `select 1 from job_change l, job_change j where j.id = $1 and l.employment_id = j.employment_id and l.id <> j.id
+            and l.undone_at is null and (l.effective_date, l.created_at) > (j.effective_date, j.created_at)`, [jc.id]);
+      if (later) throw new CommandError('CHANGED_SINCE', 'a later change stands; undo that first, or make a new change');
       const [e] = await ctx.q.query<{ title: string; org_unit_id: string; archived: boolean }>(
-        `select e.title, e.org_unit_id, u.archived_at is not null as archived from employment e join org_unit u on u.id = $2 where e.id = $1 for update of e`,
+        `select e.title, e.org_unit_id, u.archived_at is not null as archived from employment e join org_unit u on u.id = $2
+          where e.id = $1 and e.rescinded_at is null for update of e`,
         [jc.employment_id, jc.from_org_unit_id]);
       if (!e || e.title !== jc.to_title || e.org_unit_id !== jc.to_org_unit_id) throw new CommandError('CHANGED_SINCE', 'the job has changed since; make a new change instead');
       if (e.archived) throw new CommandError('ARCHIVED', 'their previous team is archived; make a new change instead');
@@ -151,7 +161,7 @@ export const proposeJobChange = defineCommand({
   module: 'people',
   title: 'Propose a job change',
   description:
-    "A manager proposes a promotion, move, new title or demotion for someone in their team. It is checked as HR would check it, then an HR admin gets a task with the change ready to preview and submit (employment.change). Nothing changes until HR does it. Undo withdraws the proposal and cancels the task.",
+    "A manager proposes a promotion, move, new title or demotion for someone in their team. It is checked as HR would check it, then an HR admin gets a task with the change ready to preview and submit (employment.change), and closes the task once done. Nothing changes until HR does it. Undo withdraws the proposal and cancels the task.",
   tier: 'self_service',
   input: changeInput,
   async plan(ctx, input) {
@@ -162,9 +172,10 @@ export const proposeJobChange = defineCommand({
     const c = await planChange(ctx, input, false);
     const [admin] = await ctx.q.query<{ id: string; display_name: string }>(
       `select p.id, p.display_name from person p
-        where 'hr_admin' = any(p.roles) and p.id <> $1
-          and exists (select 1 from employment x where x.person_id = p.id and x.rescinded_at is null and (x.end_date is null or x.end_date >= $2::date))
-        order by p.display_name, p.id limit 1`, [input.person_id, ctx.today]);
+        where 'hr_admin' = any(p.roles) and p.id <> $1 and p.id <> $3
+          and exists (select 1 from employment x where x.person_id = p.id and x.rescinded_at is null and x.start_date <= $2::date
+                        and (x.end_date is null or x.end_date >= $2::date))
+        order by p.display_name, p.id limit 1`, [input.person_id, ctx.today, ctx.session.person_id]);
     if (!admin) throw new CommandError('NO_APPROVER', 'there is no current HR admin to send this to');
     return {
       summary: `Propose to ${admin.display_name}: ${c.emp.display_name}, ${input.kind.replace('_', ' ')} to ${c.to_title} in ${c.to_team}`,
@@ -180,12 +191,15 @@ export const proposeJobChange = defineCommand({
   },
   async apply(ctx, input, plan) {
     const d = plan.data as { admin_id: string; employment_id: string; person_id: string; name: string; effective: string };
-    const suggested: Record<string, unknown> = { person_id: input.person_id, kind: input.kind, effective_date: d.effective };
+    // Without a date from the proposer, HR's change takes effect on the day HR makes it, not the day it was proposed.
+    const suggested: Record<string, unknown> = { person_id: input.person_id, kind: input.kind };
+    if (input.effective_date) suggested.effective_date = input.effective_date;
     if (input.title) suggested.title = input.title;
     if (input.org_unit_id) suggested.org_unit_id = input.org_unit_id;
     if (input.reason) suggested.reason = input.reason;
     return {
-      event_type: 'job_change.proposed', subject_type: 'employment', subject_id: d.employment_id, subject_person_id: d.person_id,
+      // Not about the person in the event log's sense: they should not see a proposal before HR decides it.
+      event_type: 'job_change.proposed', subject_type: 'employment', subject_id: d.employment_id, subject_person_id: null,
       payload: { kind: input.kind },
       tasks: [{
         assignee_person_id: d.admin_id, about_person_id: d.person_id, module: 'people', kind: 'job_change.decide',
@@ -203,6 +217,10 @@ export const proposeJobChange = defineCommand({
       if (event.actor_person_id !== ctx.session.person_id && !ctx.session.roles.includes('hr_admin')) {
         throw new CommandError('FORBIDDEN', 'only whoever proposed the change, or HR, can withdraw it');
       }
+      const [acted] = await ctx.q.query(
+        `select 1 from job_change j join event_log e on e.id = $2
+          where j.employment_id = $1 and j.undone_at is null and j.created_at >= e.recorded_at`, [event.subject_id, event.id]);
+      if (acted) throw new CommandError('HR_ACTED', 'HR has changed the job since this was proposed; undo that change instead');
       return {
         summary: 'Withdraw the proposed job change',
         changes: [{ entity: 'task', note: 'the HR task is cancelled' }],
@@ -211,7 +229,7 @@ export const proposeJobChange = defineCommand({
       };
     },
     async apply(_ctx, event) {
-      return { event_type: 'job_change.proposed.undone', subject_type: 'employment', subject_id: event.subject_id, subject_person_id: event.subject_person_id };
+      return { event_type: 'job_change.proposed.undone', subject_type: 'employment', subject_id: event.subject_id, subject_person_id: null };
     },
   },
 });
@@ -233,7 +251,8 @@ export const jobHistory = defineCommand({
     const changes = await ctx.q.query(
       `select j.id, j.kind, j.effective_date::text, j.from_title, j.to_title, fu.name as from_team, tu.name as to_team, j.reason
          from job_change j join org_unit fu on fu.id = j.from_org_unit_id join org_unit tu on tu.id = j.to_org_unit_id
-        where j.person_id = $1 and j.undone_at is null order by j.effective_date desc, j.created_at desc`, [pid]);
+        join employment e on e.id = j.employment_id
+        where j.person_id = $1 and j.undone_at is null and e.rescinded_at is null order by j.effective_date desc, j.created_at desc`, [pid]);
     return {
       summary: `${changes.length} job change${changes.length === 1 ? '' : 's'} for ${p.display_name}`,
       changes: [],
