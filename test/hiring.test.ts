@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { UK_ONBOARDING } from '../src/modules/hiring/uk.ts';
 import { ensureDemoOrg } from '../src/db/demo.ts';
 import { seedTenant } from '../src/db/seed.ts';
+import { registry } from '../src/registry.ts';
 import { world, type World } from './helpers.ts';
 
 let w: World;
@@ -65,6 +66,8 @@ describe('onboarding journey', () => {
     const [booking] = await w.db.query<{ action: { command: string } }>(
       `select action from task where assignee_person_id = $1 and title like 'Book any time off%'`, [person_id]);
     assert.equal(booking.action.command, 'leave.request');
+    // Every step's action names a real command, so an assistant can preview it in one step.
+    for (const st of UK_ONBOARDING) if (st.action) assert.ok(registry.has(st.action.command), st.action.command);
     // Emery, on the same team, sees none of it.
     assert.equal((await tasksOf('employee')).length, 0);
   });
