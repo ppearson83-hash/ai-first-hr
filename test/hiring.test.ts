@@ -141,6 +141,8 @@ describe('onboarding journey', () => {
     const [harper] = await w.db.query<{ id: string }>(
       `insert into person (tenant_id, display_name, work_email, roles) values ($1, 'Harper Hr', 'harper@alpha.example', '{employee,hr_admin}') returning id`,
       [w.a.tenant_id]);
+    await w.db.query(`insert into employment (tenant_id, person_id, org_unit_id, title, start_date) values ($1, $2, $3, 'HR Partner', '2025-01-06')`,
+      [w.a.tenant_id, harper.id, w.a.units.company]);
     const set = await w.run(admin, { command: 'journey.set_hr_contact', dry_run: false, input: { person_id: harper.id } });
     assert.equal(set.ok, true, JSON.stringify(set));
     const first = await hire('2027-07-05');
@@ -150,17 +152,20 @@ describe('onboarding journey', () => {
     const [rtw] = await w.db.query<{ assignee_person_id: string; detail: string }>(
       `select assignee_person_id, detail from task where about_person_id = $1 and title like 'Check their right to work%'`, [second.person_id]);
     assert.equal(rtw.assignee_person_id, w.a.people.admin);
-    assert.match(rtw.detail, /no longer an HR admin/);
+    assert.match(rtw.detail, /no longer a current HR admin/);
     // Undo hands the HR steps back to Avery.
     const undo = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: set.event_id } });
     assert.equal(undo.ok, true, JSON.stringify(undo));
     assert.match((await w.run(admin, { command: 'journey.show' })).summary!, /HR steps go to Avery Admin/);
   });
 
-  it('a hire entered after its start date opens no step already overdue', async () => {
-    const { person_id } = await hire('2026-01-05');
-    const today = new Date().toISOString().slice(0, 10);
-    assert.equal(await w.count('task', `about_person_id = $1 and due_date < $2::date`, [person_id, today]), 0);
+  it('a hire entered a few days late opens nothing overdue; someone who started long ago gets no journey', async () => {
+    const day = (n: number) => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const late = await hire(day(-3));
+    assert.equal(await w.count('task', 'about_person_id = $1', [late.person_id]), UK_ONBOARDING.length);
+    assert.equal(await w.count('task', `about_person_id = $1 and due_date < $2::date`, [late.person_id, day(0)]), 0);
+    const long = await hire('2019-01-07');
+    assert.equal(await w.count('task', 'about_person_id = $1', [long.person_id]), 0);
   });
 
   it('undoing the set-up retires the journey, and hires after that get no onboarding tasks', async () => {

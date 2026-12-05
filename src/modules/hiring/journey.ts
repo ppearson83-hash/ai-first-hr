@@ -69,7 +69,7 @@ export const createJourney = defineCommand({
   tier: 'self_service',
   roles: ['hr_admin'],
   input: z.object({
-    name: z.string().trim().min(1).max(120).default('UK onboarding').describe('Name of the journey.'),
+    name: z.string().trim().min(1).max(120).optional().describe('Name of the journey; UK onboarding for the default steps, otherwise Onboarding.'),
     hr_contact_person_id: id('HR person who gets the HR steps; leave out to use yourself').optional(),
     steps: z.array(stepInput).min(1).max(100).optional().describe('The steps, in order. Leave out for the UK default.'),
   }),
@@ -83,10 +83,11 @@ export const createJourney = defineCommand({
     );
     if (!contact.roles.includes('hr_admin')) throw new CommandError('NOT_HR', `${contact.display_name} is not an HR admin, so cannot be the HR contact`);
     const steps = input.steps ?? UK_ONBOARDING;
+    const name = input.name ?? (input.steps ? 'Onboarding' : 'UK onboarding');
     return {
-      summary: `Set up "${input.name}" with ${steps.length} steps; HR steps go to ${contact.display_name}`,
+      summary: `Set up "${name}" with ${steps.length} steps; HR steps go to ${contact.display_name}`,
       changes: [
-        { entity: 'journey_template', note: 'new journey', after: { name: input.name, hr_contact: contact.display_name } },
+        { entity: 'journey_template', note: 'new journey', after: { name, hr_contact: contact.display_name } },
         ...steps.map((s) => ({ entity: 'journey_step', note: describeStep(s), after: s.title })),
       ],
       explanation: {
@@ -99,13 +100,13 @@ export const createJourney = defineCommand({
         ],
       },
       warnings: input.steps ? [] : ['Using the UK default steps.'],
-      data: { contactId, steps },
+      data: { contactId, steps, name },
     };
   },
   async apply(ctx, input, plan) {
-    const { contactId, steps } = plan.data as { contactId: string; steps: StepInput[] };
+    const { contactId, steps, name } = plan.data as { contactId: string; steps: StepInput[]; name: string };
     const [t] = await ctx.q.query<{ id: string }>(
-      `insert into journey_template (kind, name, hr_contact_person_id) values ('onboarding', $1, $2) returning id`, [input.name, contactId],
+      `insert into journey_template (kind, name, hr_contact_person_id) values ('onboarding', $1, $2) returning id`, [name, contactId],
     );
     for (const [i, s] of steps.entries()) await insertStep(ctx, t.id, i + 1, s);
     return { event_type: 'journey.created', subject_type: 'journey_template', subject_id: t.id, payload: { steps: steps.length } };
@@ -159,7 +160,7 @@ export const addStep = defineCommand({
     const shown = Math.min(input.position ?? live.length + 1, live.length + 1);
     // Stored positions also hold removed steps, so a step put back returns to its place; take the slot of the step now shown there.
     const slot = shown <= live.length ? live[shown - 1].position : last + 1;
-    if (slot > 1000) throw new CommandError('TOO_MANY', 'the journey has too many steps');
+    if (slot > 1000 || (slot <= last && last + 1 > 1000)) throw new CommandError('TOO_MANY', 'the journey has too many steps');
     return {
       summary: `Add step ${shown} to "${t.name}": ${describeStep(input)}`,
       changes: [{ entity: 'journey_step', note: 'new step', after: { position: shown, title: input.title, assignee: input.assignee, due_offset_days: input.due_offset_days } }],
@@ -297,7 +298,8 @@ export const setHrContact = defineCommand({
     async apply(ctx, event) {
       const { before, after } = event.payload as { before: string; after: string };
       const rows = await ctx.q.query(
-        'update journey_template set hr_contact_person_id = $2 where id = $1 and hr_contact_person_id = $3 returning id', [event.subject_id, before, after]);
+        'update journey_template set hr_contact_person_id = $2 where id = $1 and hr_contact_person_id = $3 and retired_at is null returning id',
+        [event.subject_id, before, after]);
       if (!rows.length) throw new CommandError('CHANGED', 'the HR contact changed since the preview');
       return { event_type: 'journey.hr_contact_set', subject_type: 'journey_template', subject_id: event.subject_id, payload: { before: after, after: before, reverses_event_id: event.id } };
     },
@@ -393,17 +395,21 @@ export const onboardOnHire: Reaction = {
     if (!t) return;
     // The HR contact must still be an HR admin; otherwise the first HR admin by name covers, and the task says so.
     const [hr] = await r.read<{ id: string; is_contact: boolean }>(
-      `select id, id = $1 as is_contact from person where 'hr_admin' = any(roles) order by (id = $1) desc, display_name, id limit 1`,
-      [t.hr_contact_person_id],
+      `select p.id, p.id = $1 as is_contact from person p
+        where 'hr_admin' = any(p.roles)
+          and exists (select 1 from employment x where x.person_id = p.id and x.rescinded_at is null and (x.end_date is null or x.end_date >= $2::date))
+        order by (p.id = $1) desc, p.display_name, p.id limit 1`,
+      [t.hr_contact_person_id, r.today],
     );
     const hrId = hr?.id ?? t.hr_contact_person_id;
-    const hrCover = hr && !hr.is_contact ? ' (the HR contact for onboarding is no longer an HR admin; please set a new one with journey.set_hr_contact)' : '';
+    const hrCover = hr && !hr.is_contact ? ' (the HR contact for onboarding is no longer a current HR admin; please set a new one with journey.set_hr_contact)' : '';
     const [e] = await r.read<{ person_id: string; org_unit_id: string; start_date: string; display_name: string }>(
       `select e.person_id, e.org_unit_id, e.start_date::text, p.display_name
          from employment e join person p on p.id = e.person_id where e.id = $1`,
       [event.subject_id],
     );
-    if (!e) return;
+    // Someone who started more than a month ago is being recorded, not joining: no onboarding journey.
+    if (!e || addDays(e.start_date, 30) < r.today) return;
     // The nearest manager above the new joiner, as for leave; HR covers a team with nobody above it.
     const [m] = await r.read<{ id: string }>(
       `with recursive up as (
