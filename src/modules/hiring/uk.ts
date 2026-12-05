@@ -31,3 +31,30 @@ export const UK_ONBOARDING: StepInput[] = [
   { assignee: 'manager', due_offset_days: 90, title: 'Hold the end-of-probation review',
     detail: 'Confirm the role, extend probation with clear reasons, or talk to HR.' },
 ];
+
+/**
+ * The default offboarding journey for an organisation employing people in the UK. Our own wording. Due days count from
+ * the last day (negative is before it). UK duties it reflects: final pay includes holiday accrued but not taken in the
+ * leave year, the leaver gets a P45, and the pension scheme is told they have left.
+ */
+export const UK_OFFBOARDING: StepInput[] = [
+  { assignee: 'hr', due_offset_days: -14, title: 'Confirm the leaving date and notice in writing',
+    detail: 'Write to them with their last day, notice period and what happens to holiday, pay and benefits.' },
+  { assignee: 'manager', due_offset_days: -14, title: 'Agree a handover plan',
+    detail: 'What they own, who picks each piece up, and what to write down before they go.' },
+  { assignee: 'leaver', due_offset_days: -10, title: 'Check your holiday balance and book what is left',
+    detail: 'Holiday you do not take is usually paid with your final pay; talk to your manager about using it.',
+    action: { command: 'leave.balance' } },
+  { assignee: 'leaver', due_offset_days: -7, title: 'Check your home address and personal email',
+    detail: 'Your P45 and pension letters go to them after you leave.',
+    action: { command: 'profile.update' } },
+  { assignee: 'hr', due_offset_days: -7, title: 'Work out final pay, including holiday owed',
+    detail: 'Pay for holiday accrued and not taken this leave year, any notice pay, and agreed deductions only.' },
+  { assignee: 'manager', due_offset_days: -3, title: 'Hold an exit conversation',
+    detail: 'Why they are leaving and what would have kept them; share themes with HR.' },
+  { assignee: 'manager', due_offset_days: 0, title: 'Collect equipment and passes' },
+  { assignee: 'hr', due_offset_days: 0, title: 'Close their system access on their last day' },
+  { assignee: 'hr', due_offset_days: 7, title: 'Give them their P45',
+    detail: 'With or soon after their final pay, showing pay and tax to their leaving date.' },
+  { assignee: 'hr', due_offset_days: 7, title: 'Tell the pension scheme they have left' },
+];
