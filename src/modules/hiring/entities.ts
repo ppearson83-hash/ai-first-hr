@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const uuid = (d: string) => z.uuid().describe(d);
 const ts = (d: string) => z.string().describe(`${d} (timestamp).`);
+const date = (d: string) => z.string().describe(`${d} (YYYY-MM-DD).`);
 const n = <T extends z.ZodTypeAny>(s: T) => s.nullable().describe(s.description ?? '');
 const tenant = uuid('The organisation this row belongs to. Set by the server; never visible across organisations.');
 
@@ -29,4 +30,22 @@ export const entities: Record<string, z.ZodObject> = {
     removed_at: n(ts('When the step was taken out of the journey; empty while in it')),
     created_at: ts('When the step was added'),
   }).describe('One step of a journey: who does it, what, and how many days from the start date it is due.'),
+  offer: z.object({
+    tenant_id: tenant,
+    id: uuid('Offer id.'),
+    candidate_name: z.string().describe("Candidate's full name."),
+    candidate_email: z.string().describe("Candidate's own email address."),
+    org_unit_id: uuid('Team the job is in.'),
+    title: z.string().describe('Job title offered.'),
+    start_date: date('Proposed first day'),
+    annual_salary: z.number().describe('Yearly pay before tax offered.'),
+    currency: z.string().describe('Currency code, such as GBP.'),
+    hours_per_week: z.number().describe('Contracted hours a week.'),
+    respond_by: date('Date the candidate should answer by'),
+    status: z.enum(['made', 'accepted', 'declined', 'withdrawn']).describe('made (waiting for an answer), accepted, declined or withdrawn.'),
+    made_by: uuid('Who made the offer.'),
+    response_note: n(z.string().describe("The candidate's reason, or why it was withdrawn.")),
+    responded_at: n(ts('When the candidate answered')),
+    created_at: ts('When the offer was made'),
+  }).describe('A job offer to a candidate: the job, team, start date and pay offered, and their answer.'),
 };
