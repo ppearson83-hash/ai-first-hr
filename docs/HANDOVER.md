@@ -88,10 +88,13 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 
 ## Open work
 
-- **Platform for parallel lanes** (in flight in the "Expand AI-first HR across the process map" thread): a module
-  plug-in folder (`src/modules/<lane>/`), registry, entities and migrations merged from modules, MCP for each module,
-  a shared task inbox (`me.tasks`), event reactions across modules, wider roles, a larger invented Demo Co (about 34
-  people, 10 teams) and an architecture page at `/architecture` with `docs/MODULES.md`.
+- **Platform for parallel lanes** (PR #7, merging with this text): module plug-ins (`src/modules/<lane>/`, eight
+  lanes pre-registered), MCP for each module at `/mcp/<module>` behind the same runner, a shared inbox (`task`,
+  `task.mine`, `task.close`), cross-module reactions, wider roles, Demo Co grown to 34 invented people in 10 teams, and
+  the page `/architecture`. **Next: start one thread per lane** using the briefs in [MODULES.md](MODULES.md) (Lanes
+  table and the capability map). Each lane changes only its folder and migration range. Start Connect with a spike.
+  Not done yet: the Demo Co page at `/` still draws only the first three people; flows (Assist lane) and the talent
+  model framework (Insight lane) are designed in MODULES.md but not built.
 - **Later, from DEPLOY.md:** rate limiting, token clean-up, a least-privilege login role, and Better Auth.
 - **A Claude app page** over the connector, using the artifact `mcp` capability.
 
