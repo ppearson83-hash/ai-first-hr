@@ -76,7 +76,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600}ul{margin:8px
 code{font-family:ui-monospace,monospace;font-size:14px;word-break:break-all}
 </style></head><body><main>
 <h1>${esc(DEMO_NAME)}</h1>
-<p class="lede">An invented company for trying the HR system through Claude. Nobody here is real.</p>
+<p class="lede">An invented company for trying the HR system through Claude. Nobody here is real. <a href="/architecture">How it is built</a>.</p>
 
 <h2>Who is in it</h2>
 <div class="org">${tree()}</div>

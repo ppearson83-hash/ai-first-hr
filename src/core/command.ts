@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { Queryable } from './db.ts';
+import type { TaskSpec } from './reactions.ts';
 
 /**
  * Who may submit a command.
@@ -62,6 +63,8 @@ export interface EventSpec {
   subject_id: string;
   subject_person_id?: string | null;
   payload?: Record<string, unknown>;
+  /** Tasks to open in the shared inbox. The runner opens them after the event is written, so undo cancels them. */
+  tasks?: TaskSpec[];
 }
 
 export interface StoredEvent {

@@ -21,6 +21,12 @@ release is scoped in [MVP.md](MVP.md).
 | Tests are the spec | Each command's behaviour, every tenant boundary and every principle above has a test. A change that breaks a principle fails CI. | `test/` |
 | Small PRs that merge cheaply | One module or one concern per PR, CI under five minutes, generated files built in CI, never committed. | `.github/` |
 
+## Modules and lanes
+
+How modules plug in, share one inbox, react to each other's events and get their own MCP surface (`/mcp/<module>`)
+behind the same runner is in [MODULES.md](MODULES.md), with the HR process map split into lanes that are built in
+parallel. The live page `/architecture` shows it with diagrams.
+
 ## Tenant isolation
 
 Isolation is enforced by Postgres, not by the application remembering a `WHERE` clause.
