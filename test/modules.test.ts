@@ -184,9 +184,10 @@ describe('shared inbox and cross-module reactions', () => {
     const task = ((await w.run(mgr, { command: 'task.mine' })).data as { tasks: { id: string }[] }).tasks[0];
     const done = await w.run(mgr, { command: 'task.close', dry_run: false, input: { task_id: task.id } });
     assert.equal(done.ok, true, JSON.stringify(done));
-    const undoReq = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: req.event_id } });
+    // Emery withdraws the request; Morgan cannot see that undo event, yet must not reopen the task.
+    const undoReq = await w.run(emp, { command: 'core.undo', dry_run: false, input: { event_id: req.event_id } });
     assert.equal(undoReq.ok, true, JSON.stringify(undoReq));
-    const re = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: done.event_id } });
+    const re = await w.run(mgr, { command: 'core.undo', dry_run: false, input: { event_id: done.event_id } });
     assert.equal(re.error?.code, 'CANCELLED', JSON.stringify(re));
     const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]);
     assert.equal(status, 'done');
@@ -222,6 +223,13 @@ describe('shared inbox and cross-module reactions', () => {
       'select pg_advisory_lock(1)',
       "select app_cancel_tasks_of('00000000-0000-0000-0000-000000000000')",
       'with d as (delete from task returning id) select * from d',
+      "select '--'; delete from task",
+      "select '/*'; delete from task; select '*/'",
+      "select $$'$$; delete from task; select $$'$$",
+      "select E'\\''; delete from task; select ''",
+      'select * into temp scratch from task',
+      "select pg_notify('c', 'x')",
+      "select 'unclosed",
     ]) assert.ok(!isReadOnly(bad), bad);
   });
 
@@ -230,6 +238,8 @@ describe('shared inbox and cross-module reactions', () => {
     const ids = (r.data as { commands: { id: string; module: string }[] }).commands.map((c) => c.id);
     assert.ok(ids.includes('leave.request') && ids.includes('core.describe') && ids.includes('task.mine'));
     assert.ok(!ids.includes('org.create_unit'));
+    const bad = await w.run(await w.as(w.a, 'employee'), { command: 'core.describe', input: { module: 'leave' } });
+    assert.equal(bad.error?.code, 'UNKNOWN_MODULE');
     for (const [id, surface] of surfaceOf) assert.equal(registry.get(id)!.module, surface, `${id} module and surface differ`);
   });
 

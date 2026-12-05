@@ -117,6 +117,10 @@ export function coreCommands(getRegistry: GetRegistry) {
     tier: 'query',
     input: z.object({ module: z.string().optional().describe('Only this module, such as time. Core commands are on every module.') }),
     async plan(_ctx, input) {
+      const known = new Set([...getRegistry().values()].map((c) => c.module));
+      if (input.module && !known.has(input.module)) {
+        throw new CommandError('UNKNOWN_MODULE', `no module ${input.module}; modules are ${[...known].sort().join(', ')}`);
+      }
       const commands = [...getRegistry().values()]
         .filter((c) => !input.module || c.module === input.module || c.module === 'core')
         .map((c) => ({

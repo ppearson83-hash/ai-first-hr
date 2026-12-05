@@ -81,7 +81,7 @@ export const closeTask = defineCommand({
       `update task set status = $2, closed_by = $3, closed_note = $4, closed_at = now() where id = $1 and status = 'open' returning id`,
       [input.task_id, input.outcome, ctx.session.person_id, input.note ?? null],
     );
-    if (!rows.length) throw new CommandError('NOT_OPEN', 'the task was closed by someone else first');
+    if (!rows.length) throw new CommandError('NOT_OPEN', 'the task is no longer open; it changed since the preview');
     return { event_type: 'task.closed', subject_type: 'task', subject_id: input.task_id, payload: { outcome: input.outcome } };
   },
   undo: {
@@ -90,7 +90,7 @@ export const closeTask = defineCommand({
       const t = found(
         (await ctx.q.query<TaskRow & { source_undone: boolean }>(
           `select t.id, t.title, t.status,
-                  exists (select 1 from event_log e where e.reverses_event_id = t.source_event_id) as source_undone
+                  coalesce(app_event_reversed(t.source_event_id), false) as source_undone
              from task t where t.id = $1`,
           [event.subject_id],
         ))[0],
@@ -111,7 +111,7 @@ export const closeTask = defineCommand({
       const rows = await ctx.q.query(
         `update task set status = 'open', closed_by = null, closed_note = null, closed_at = null
           where id = $1 and status in ('done', 'dismissed')
-            and not exists (select 1 from event_log e where e.reverses_event_id = task.source_event_id)
+            and not coalesce(app_event_reversed(source_event_id), false)
           returning id`,
         [event.subject_id],
       );

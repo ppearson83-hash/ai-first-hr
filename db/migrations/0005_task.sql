@@ -51,3 +51,11 @@ create function app_cancel_tasks_of(reversed uuid) returns void language sql sec
 $$;
 revoke all on function app_cancel_tasks_of(uuid) from public;
 grant execute on function app_cancel_tasks_of(uuid) to app_user;
+
+-- Whether an event has been undone, whoever undid it. A person may not see the undo event itself (event_log shows
+-- only your own events), but must not be able to reopen a task whose source was withdrawn.
+create function app_event_reversed(ev uuid) returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from event_log e where e.tenant_id = app_tenant_id() and e.reverses_event_id = ev);
+$$;
+revoke all on function app_event_reversed(uuid) from public;
+grant execute on function app_event_reversed(uuid) to app_user;
