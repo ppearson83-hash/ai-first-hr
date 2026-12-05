@@ -24,6 +24,15 @@ export const entities: Record<string, z.ZodObject> = {
     country: z.string().describe('Two-letter country code of the home address, such as GB.'),
     updated_at: ts('When the details last changed'),
   }).describe("A person's own details. Seen by the person and HR admins only."),
+  personal_details_change: z.object({
+    tenant_id: tenant,
+    id: uuid('Change id.'),
+    person_id: uuid('The person whose details changed.'),
+    fields: z.array(z.string()).describe('Fields the update changed.'),
+    before: z.record(z.string(), z.unknown()).describe('Values the update replaced, by field.'),
+    after: z.record(z.string(), z.unknown()).describe('Values the update set, by field.'),
+    created_at: ts('When the update was made'),
+  }).describe('What one update of personal details replaced and set, so undo can put it back. Seen by the person and HR admins only.'),
   emergency_contact: z.object({
     tenant_id: tenant,
     id: uuid('Contact id.'),

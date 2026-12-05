@@ -26,7 +26,12 @@ const LABEL: Record<Field, string> = {
 /** What HR needs from a UK joiner before their first payday (payroll, pension and the emergency call list). */
 const UK_REQUIRED: Field[] = ['legal_name', 'date_of_birth', 'personal_phone', 'address_line1', 'town', 'postcode'];
 
-const PHONE = /^\+?[0-9 ()-]{7,20}$/;
+const PHONE_SHAPE = /^\+?[0-9 ()-]{7,20}$/;
+/** Digits, spaces, brackets and dashes, an optional leading +, and at least 7 digits. */
+const phone = () => z.string().trim().refine((s) => PHONE_SHAPE.test(s) && s.replace(/\D/g, '').length >= 7,
+  'a phone number: at least 7 digits, with spaces, brackets and dashes, optionally starting with +');
+/** Lower-cases the domain of an email address and keeps the local part as given. */
+const tidyEmail = (e: string) => { const at = e.lastIndexOf('@'); return e.slice(0, at) + e.slice(at).toLowerCase(); };
 /** UK postcode shape (outward code, space, inward code), including the invented ZZ99 used in demos. */
 const UK_POSTCODE = /^([A-Z]{1,2}[0-9][A-Z0-9]?) ?([0-9][A-Z]{2})$/;
 
@@ -95,7 +100,9 @@ export const viewProfile = defineCommand({
     }
     const [row] = await ctx.q.query<Details & { id: string; updated_at: string }>(SELECT_DETAILS, [pid]);
     const details = row ?? null;
-    const missing = UK_REQUIRED.filter((f) => !details?.[f]).map((f) => LABEL[f]);
+    // UK first: what a UK employee needs. Other countries get their own list later; until then, no UK postcode.
+    const required = (details?.country ?? 'GB') === 'GB' ? UK_REQUIRED : UK_REQUIRED.filter((f) => f !== 'postcode');
+    const missing = required.filter((f) => !details?.[f]).map((f) => LABEL[f]);
     if (!contacts.length) missing.push('an emergency contact');
     return {
       summary: missing.length ? `${p.display_name}: ${missing.length} detail${missing.length === 1 ? '' : 's'} missing (${missing.join(', ')})` : `${p.display_name}: details complete`,
@@ -117,13 +124,13 @@ const detailInput = z.object({
   pronouns: text(40, 'Pronouns, such as she/her, he/him or they/them'),
   date_of_birth: isoDate('Date of birth').nullable().optional().describe('Date of birth (YYYY-MM-DD). Leave out to keep it; null clears it.'),
   personal_email: z.email().max(200).nullable().optional().describe('Personal (not work) email. Leave out to keep it; null clears it.'),
-  personal_phone: z.string().trim().regex(PHONE, 'digits, spaces, brackets and dashes, optionally starting with +').nullable().optional()
+  personal_phone: phone().nullable().optional()
     .describe('Personal phone number. Leave out to keep it; null clears it.'),
   address_line1: text(200, 'First line of home address'),
   address_line2: text(200, 'Second line of home address'),
   town: text(100, 'Town or city'),
-  postcode: text(12, 'Postcode; a UK postcode is checked and written in its standard form'),
-  country: z.string().regex(/^[A-Z]{2}$/, 'two-letter country code such as GB').optional().describe('Two-letter country code of the home address, such as GB. Defaults to GB.'),
+  postcode: z.string().trim().min(2).max(12).nullable().optional().describe('Postcode; a UK postcode is checked and written in its standard form. Leave out to keep it; null clears it.'),
+  country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'two-letter country code such as GB').optional().describe('Two-letter country code of the home address, such as GB. Defaults to GB.'),
 });
 
 interface UpdateData { person_id: string; existed: boolean; before: Partial<Details>; after: Partial<Details> }
@@ -146,7 +153,7 @@ export const updateProfile = defineCommand({
       const v = (input as Record<string, unknown>)[f];
       if (v !== undefined) wanted[f] = v as string | null;
     }
-    if (wanted.personal_email) wanted.personal_email = wanted.personal_email.toLowerCase();
+    if (wanted.personal_email) wanted.personal_email = tidyEmail(wanted.personal_email);
     // A new country re-checks the postcode already held.
     const postcode = wanted.postcode !== undefined ? wanted.postcode : input.country ? current.postcode : undefined;
     if (postcode) wanted.postcode = normalisePostcode(postcode, country);
@@ -186,31 +193,38 @@ export const updateProfile = defineCommand({
       : await ctx.q.query<{ id: string }>(
         `insert into personal_details (person_id, ${fields.join(', ')}) values ($1, ${fields.map((_, i) => `$${i + 2}`).join(', ')}) returning id`,
         [d.person_id, ...values]);
+    // The values go in the lane's own change table, under the same row security; the event keeps only field names.
+    const [change] = await ctx.q.query<{ id: string }>(
+      `insert into personal_details_change (person_id, fields, before, after) values ($1, $2, $3::text::jsonb, $4::text::jsonb) returning id`,
+      [d.person_id, fields, JSON.stringify(d.before), JSON.stringify(d.after)]);
     return {
       event_type: 'profile.updated', subject_type: 'personal_details', subject_id: row.id, subject_person_id: d.person_id,
-      payload: { fields, before: d.before, after: d.after },
+      payload: { fields, change_id: change.id },
     };
   },
   undo: {
-    description: 'Puts back the values the update replaced, if nobody has changed those fields since.',
+    description: 'Puts back the values the update replaced, if nobody has changed those fields since. When the update created the details, undo clears them again.',
     async plan(ctx, event) {
-      const { before, after } = event.payload as { before: Partial<Details>; after: Partial<Details> };
+      const change = found((await ctx.q.query<{ before: Partial<Details>; after: Partial<Details> }>(
+        'select before, after from personal_details_change where id = $1', [event.payload.change_id]))[0], 'change');
       const row = found((await ctx.q.query<Details & { id: string }>(
         `select id, ${DETAIL_FIELDS.map((f) => (f === 'date_of_birth' ? 'date_of_birth::text' : f)).join(', ')} from personal_details where id = $1 for update`,
         [event.subject_id]))[0], 'personal details');
-      const fields = Object.keys(after) as Field[];
-      const moved = fields.filter((f) => row[f] !== after[f]);
+      // Only known columns ever reach the SQL below, whatever the stored row says.
+      const fields = DETAIL_FIELDS.filter((f) => f in change.after);
+      const moved = fields.filter((f) => row[f] !== change.after[f]);
       if (moved.length) throw new CommandError('CHANGED_SINCE', `${moved.map((f) => LABEL[f]).join(', ')} changed since; update them directly instead`);
+      const before = Object.fromEntries(fields.map((f) => [f, change.before[f] ?? (f === 'country' ? 'GB' : null)])) as Partial<Details>;
       return {
         summary: `Put back the previous ${fields.map((f) => LABEL[f]).join(', ')}`,
-        changes: fields.map((f) => ({ entity: 'personal_details', id: row.id, field: f, before: after[f], after: before[f] })),
+        changes: fields.map((f) => ({ entity: 'personal_details', id: row.id, field: f, before: change.after[f], after: before[f] })),
         explanation: { summary: 'Undoing an update restores the values it replaced.', decision: 'Allowed', checks: [check('Unchanged since', true, fields.join(', '))] },
-        data: null,
+        data: before,
       };
     },
-    async apply(ctx, event) {
-      const { before } = event.payload as { before: Partial<Details> };
-      const fields = Object.keys(before) as Field[];
+    async apply(ctx, event, plan) {
+      const before = plan.data as Partial<Details>;
+      const fields = DETAIL_FIELDS.filter((f) => f in before);
       await ctx.q.query(
         `update personal_details set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')}, updated_at = now() where id = $1`,
         [event.subject_id, ...fields.map((f) => before[f])]);
@@ -224,18 +238,20 @@ export const addEmergencyContact = defineCommand({
   module: 'people',
   title: 'Add an emergency contact',
   description:
-    'Adds someone to call if something happens to you at work, with their relationship to you and a phone number. Priority 1 is called first; leave it out to add them after the others. Your manager and HR admins can see your emergency contacts. Undo removes the contact.',
+    'Adds someone to call if something happens to you at work, with their relationship to you and a phone number. Priority 1 is called first; leave it out to add them after the others. Contacts with the same priority are called in the order they were added. To change a contact, remove it and add it again. Your manager and HR admins can see your emergency contacts. Undo removes the contact.',
   tier: 'self_service',
   input: z.object({
     person_id: forPerson,
     name: z.string().trim().min(1).max(200).describe('Their name.'),
     relationship: z.string().trim().min(1).max(60).describe('How they are related to you, such as partner, parent or friend.'),
-    phone: z.string().trim().regex(PHONE, 'digits, spaces, brackets and dashes, optionally starting with +').describe('Phone number to call.'),
+    phone: phone().describe('Phone number to call.'),
     email: z.email().max(200).optional().describe('Email address, if useful.'),
     priority: z.number().int().min(1).max(9).optional().describe('Order to call them in: 1 first. Defaults to after the existing contacts.'),
   }),
   async plan(ctx, input) {
     const t = await target(ctx, input.person_id, "add someone's emergency contact");
+    // One add at a time per person, so two at once cannot pass the limit of 5 together.
+    await ctx.q.query('select pg_advisory_xact_lock(hashtext($1))', [`emergency_contact:${t.person_id}`]);
     const live = await ctx.q.query<{ priority: number }>('select priority from emergency_contact where person_id = $1 and removed_at is null', [t.person_id]);
     if (live.length >= 5) throw new CommandError('LIMIT', `${t.display_name} already has 5 emergency contacts; remove one first`);
     const priority = input.priority ?? Math.min(9, Math.max(0, ...live.map((c) => c.priority)) + 1);
@@ -250,7 +266,7 @@ export const addEmergencyContact = defineCommand({
     const d = plan.data as { person_id: string; priority: number };
     const [row] = await ctx.q.query<{ id: string }>(
       `insert into emergency_contact (person_id, name, relationship, phone, email, priority) values ($1, $2, $3, $4, $5, $6) returning id`,
-      [d.person_id, input.name, input.relationship, input.phone, input.email ?? null, d.priority]);
+      [d.person_id, input.name, input.relationship, input.phone, input.email ? tidyEmail(input.email) : null, d.priority]);
     return { event_type: 'emergency_contact.added', subject_type: 'emergency_contact', subject_id: row.id, subject_person_id: d.person_id, payload: { priority: d.priority } };
   },
   undo: {
@@ -258,7 +274,7 @@ export const addEmergencyContact = defineCommand({
     plan: (ctx, event) => planRemoval(ctx, event.subject_id, 'Undoing an add removes the contact.'),
     async apply(ctx, event) {
       await setRemoved(ctx, event.subject_id, true);
-      return { event_type: 'emergency_contact.removed', subject_type: 'emergency_contact', subject_id: event.subject_id, subject_person_id: event.subject_person_id };
+      return { event_type: 'emergency_contact.added.undone', subject_type: 'emergency_contact', subject_id: event.subject_id, subject_person_id: event.subject_person_id };
     },
   },
 });
@@ -316,7 +332,7 @@ export const removeEmergencyContact = defineCommand({
     },
     async apply(ctx, event) {
       await setRemoved(ctx, event.subject_id, false);
-      return { event_type: 'emergency_contact.added', subject_type: 'emergency_contact', subject_id: event.subject_id, subject_person_id: event.subject_person_id };
+      return { event_type: 'emergency_contact.removed.undone', subject_type: 'emergency_contact', subject_id: event.subject_id, subject_person_id: event.subject_person_id };
     },
   },
 });

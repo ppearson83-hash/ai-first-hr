@@ -57,6 +57,16 @@ describe('profile.update and profile.view', () => {
     assert.equal((await w.run(emp, { command: 'profile.update', input: { postcode: 'NOPE' } })).error?.code, 'INVALID');
     assert.equal((await w.run(emp, { command: 'profile.update', input: { personal_phone: 'call me' } })).error?.code, 'INVALID_INPUT');
     assert.equal((await w.run(emp, { command: 'profile.update', input: { date_of_birth: '2024-01-01' } })).error?.code, 'INVALID');
+    assert.equal((await w.run(emp, { command: 'profile.update', input: { personal_phone: '(-------)' } })).error?.code, 'INVALID_INPUT');
+    assert.equal((await w.run(emp, { command: 'profile.update', input: { country: 'IE', postcode: 'D' } })).error?.code, 'INVALID_INPUT');
+  });
+
+  it('keeps personal values out of the event payload', async () => {
+    const r = await w.run(await w.as(w.a, 'employee'), { command: 'profile.update', dry_run: false, input: { address_line2: 'Flat 9' } });
+    assert.equal(r.mode, 'applied', JSON.stringify(r));
+    const [ev] = await w.db.query<{ payload: Record<string, unknown> }>('select payload from event_log where id = $1', [r.event_id]);
+    assert.deepEqual(Object.keys(ev.payload).sort(), ['change_id', 'fields']);
+    assert.ok(!JSON.stringify(ev.payload).includes('Flat 9'));
   });
 
   it('only the person or an HR admin may see or change details; a manager may not', async () => {
@@ -108,7 +118,7 @@ describe('profile.update and profile.view', () => {
     assert.equal(ev.via_agent_id, w.a.agent_id);
     assert.equal(ev.event_type, 'profile.updated');
     const [row] = await w.db.query<{ personal_email: string }>('select personal_email from personal_details where person_id = $1', [w.a.people.employee]);
-    assert.equal(row.personal_email, 'emery.home@example.org');
+    assert.equal(row.personal_email, 'Emery.Home@example.org');
   });
 });
 
@@ -152,7 +162,20 @@ describe('emergency contacts', () => {
     const add = await w.run(emp, { command: 'emergency_contact.add', dry_run: false, input: { name: 'Temp Example', relationship: 'friend', phone: '07700 900104' } });
     const ua = await w.run(emp, { command: 'core.undo', dry_run: false, input: { event_id: add.event_id } });
     assert.equal(ua.mode, 'applied', JSON.stringify(ua));
+    const [ev] = await w.db.query<{ event_type: string }>('select event_type from event_log where id = $1', [ua.event_id]);
+    assert.equal(ev.event_type, 'emergency_contact.added.undone');
     assert.equal(await w.count('emergency_contact', "name = 'Temp Example' and removed_at is null"), 0);
+  });
+
+  it('the manager of an archived team no longer sees the contacts', async () => {
+    const before = await view('manager', w.a.people.employee);
+    assert.equal(before.ok, true);
+    await w.db.query('update org_unit set archived_at = now() where id = $1', [w.a.units.team]);
+    try {
+      assert.equal((await view('manager', w.a.people.employee)).error?.code, 'FORBIDDEN');
+    } finally {
+      await w.db.query('update org_unit set archived_at = null where id = $1', [w.a.units.team]);
+    }
   });
 
   it('an employee cannot add a contact for someone else', async () => {
