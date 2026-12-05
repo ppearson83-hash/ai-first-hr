@@ -88,7 +88,10 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 
 ## Open work
 
-- **Platform for parallel lanes** (PR #7, merging with this text): module plug-ins (`src/modules/<lane>/`, eight
+Open PR at handover: #2 (a label bot that merges reviewed PRs with the `automerge` label), from another thread.
+Review it fresh before it merges.
+
+- **Platform for parallel lanes** (PR #7, merged 2026-12-05): module plug-ins (`src/modules/<lane>/`, eight
   lanes pre-registered), MCP for each module at `/mcp/<module>` behind the same runner, a shared inbox (`task`,
   `task.mine`, `task.close`), cross-module reactions, wider roles, Demo Co grown to 34 invented people in 10 teams, and
   the page `/architecture`. **Next: start one thread per lane** using the briefs in [MODULES.md](MODULES.md) (Lanes
