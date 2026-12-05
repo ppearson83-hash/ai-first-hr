@@ -41,8 +41,8 @@ create table emergency_contact (
   foreign key (tenant_id, person_id) references person (tenant_id, id)
 );
 comment on table emergency_contact is 'Who to call if something happens to a person at work, in order of priority. Seen by the person, their current manager and HR admins.';
--- What each update replaced, so undo can put it back without copying personal data into the append-only event log
--- (whose payload holds only field names and this row's id). Kept under the same row security as the details.
+-- What each update replaced and set, so undo can put it back while the event payload holds only field names and this
+-- row's id. Kept under the same row security as the details.
 create table personal_details_change (
   tenant_id uuid not null default app_tenant_id() references tenant(id),
   id uuid not null default gen_random_uuid() primary key,

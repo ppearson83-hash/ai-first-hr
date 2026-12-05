@@ -32,7 +32,8 @@ const phone = () => z.string().trim().refine((s) => PHONE_SHAPE.test(s) && s.rep
   'a phone number: at least 7 digits, with spaces, brackets and dashes, optionally starting with +');
 /** Lower-cases the domain of an email address and keeps the local part as given. */
 const tidyEmail = (e: string) => { const at = e.lastIndexOf('@'); return e.slice(0, at) + e.slice(at).toLowerCase(); };
-/** UK postcode shape (outward code, space, inward code), including the invented ZZ99 used in demos. */
+/** UK postcode shape (outward code, space, inward code), including the invented ZZ99 used in demos. Special cases
+ * such as GIR 0AA and BFPO numbers are not accepted yet. */
 const UK_POSTCODE = /^([A-Z]{1,2}[0-9][A-Z0-9]?) ?([0-9][A-Z]{2})$/;
 
 export function normalisePostcode(raw: string, country: string): string {
@@ -49,7 +50,9 @@ export function ageOn(dob: string, today: string): number {
   return ty - y - (tm < m || (tm === m && td < d) ? 1 : 0);
 }
 
-const text = (max: number, what: string) => z.string().trim().min(1).max(max).nullable().optional().describe(`${what}. Leave out to keep it; null clears it.`);
+/** No control characters (newlines, tabs) in names and address lines. */
+const PLAIN = /^[^\p{Cc}]*$/u;
+const text = (max: number, what: string) => z.string().trim().min(1).max(max).regex(PLAIN, 'no line breaks or control characters').nullable().optional().describe(`${what}. Leave out to keep it; null clears it.`);
 const forPerson = id('person; leave out for yourself (HR admins may name anyone)').optional();
 
 interface Target { person_id: string; display_name: string; self: boolean }
@@ -155,7 +158,7 @@ export const updateProfile = defineCommand({
     }
     if (wanted.personal_email) wanted.personal_email = tidyEmail(wanted.personal_email);
     // A new country re-checks the postcode already held.
-    const postcode = wanted.postcode !== undefined ? wanted.postcode : input.country ? current.postcode : undefined;
+    const postcode = wanted.postcode !== undefined ? wanted.postcode : input.country && input.country !== current.country ? current.postcode : undefined;
     if (postcode) wanted.postcode = normalisePostcode(postcode, country);
     const checks = [t.check];
     const warnings: string[] = [];
@@ -163,9 +166,9 @@ export const updateProfile = defineCommand({
       const age = ageOn(wanted.date_of_birth, ctx.today);
       if (age < 13 || age > 100) throw new CommandError('INVALID', `a date of birth of ${wanted.date_of_birth} makes them ${age}; check the year`);
       if (age < 16) warnings.push(`They are ${age}: in the UK, under-16s may only work limited part-time hours`);
-      checks.push(check('Date of birth is plausible', true, `age ${age}`));
+      checks.push(check('Date of birth is plausible', true, 'age between 13 and 100'));
     }
-    if (postcode) checks.push(check(country === 'GB' ? 'UK postcode is valid' : 'Postcode given', true, wanted.postcode!));
+    if (postcode) checks.push(check(country === 'GB' ? 'UK postcode is valid' : 'Postcode given', true, 'standard form'));
     const before: Partial<Details> = {};
     const after: Partial<Details> = {};
     for (const [f, v] of Object.entries(wanted) as [Field, string | null][]) {
@@ -193,7 +196,8 @@ export const updateProfile = defineCommand({
       : await ctx.q.query<{ id: string }>(
         `insert into personal_details (person_id, ${fields.join(', ')}) values ($1, ${fields.map((_, i) => `$${i + 2}`).join(', ')}) returning id`,
         [d.person_id, ...values]);
-    // The values go in the lane's own change table, under the same row security; the event keeps only field names.
+    // The replaced values go in the lane's own change table, under the same row security, so the payload keeps only
+    // field names. (The runner still records the command's input on the event; redacting that is a core change.)
     const [change] = await ctx.q.query<{ id: string }>(
       `insert into personal_details_change (person_id, fields, before, after) values ($1, $2, $3::text::jsonb, $4::text::jsonb) returning id`,
       [d.person_id, fields, JSON.stringify(d.before), JSON.stringify(d.after)]);
@@ -242,10 +246,10 @@ export const addEmergencyContact = defineCommand({
   tier: 'self_service',
   input: z.object({
     person_id: forPerson,
-    name: z.string().trim().min(1).max(200).describe('Their name.'),
-    relationship: z.string().trim().min(1).max(60).describe('How they are related to you, such as partner, parent or friend.'),
+    name: z.string().trim().min(1).max(200).regex(PLAIN, 'no line breaks or control characters').describe('Their name.'),
+    relationship: z.string().trim().min(1).max(60).regex(PLAIN, 'no line breaks or control characters').describe('How they are related to you, such as partner, parent or friend.'),
     phone: phone().describe('Phone number to call.'),
-    email: z.email().max(200).optional().describe('Email address, if useful.'),
+    email: z.string().trim().pipe(z.email().max(200)).optional().describe('Email address, if useful.'),
     priority: z.number().int().min(1).max(9).optional().describe('Order to call them in: 1 first. Defaults to after the existing contacts.'),
   }),
   async plan(ctx, input) {
@@ -321,6 +325,7 @@ export const removeEmergencyContact = defineCommand({
       const c = found((await ctx.q.query<{ name: string; person_id: string; removed_at: string | null }>(
         'select name, person_id, removed_at from emergency_contact where id = $1 for update', [event.subject_id]))[0], 'emergency contact');
       if (!c.removed_at) throw new CommandError('ALREADY_UNDONE', `${c.name} is already a contact`);
+      await ctx.q.query('select pg_advisory_xact_lock(hashtext($1))', [`emergency_contact:${c.person_id}`]);
       const [{ n }] = await ctx.q.query<{ n: number }>('select count(*)::int as n from emergency_contact where person_id = $1 and removed_at is null', [c.person_id]);
       if (n >= 5) throw new CommandError('LIMIT', 'they already have 5 emergency contacts; remove one first');
       return {
