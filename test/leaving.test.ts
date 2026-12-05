@@ -119,7 +119,7 @@ describe('employment.end', () => {
       await q.query('set local role app_user');
       await q.query(`select set_config('app.claims', $1, true)`, [JSON.stringify({ tenant_id: w.a.tenant_id, person_id: w.a.people.employee, roles: ['employee'] })]);
       await q.query('update employment_end set undone_at = now() where person_id = $1', [w.a.people.employee]);
-    }));
+    }), /row-level security/);
     await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: again.event_id } });
   });
 
@@ -145,6 +145,31 @@ describe('employment.end', () => {
     const r = await w.run(admin, { command: 'employment.end', input: { person_id: ray, reason: 'redundancy', last_day: today } });
     const c = r.explanation!.checks.find((x) => x.name.startsWith('Qualifies for statutory redundancy pay'))!;
     assert.equal(c.passed, true, JSON.stringify(r.explanation));
+  });
+
+  it('two years of service ending with the last day counts as two years', async () => {
+    const admin = await w.as(w.a, 'admin');
+    // Started the day after this date two years ago: today completes exactly two years.
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCFullYear(d.getUTCFullYear() - 2);
+    d.setUTCDate(d.getUTCDate() + 1);
+    const hire = await w.run(admin, { command: 'employment.hire', dry_run: false, input: { display_name: 'Bo Boundary', work_email: 'bo@alpha.example', org_unit_id: w.a.units.team, title: 'Engineer', start_date: d.toISOString().slice(0, 10) } });
+    const bo = (await w.db.query<{ p: string }>('select subject_person_id as p from event_log where id = $1', [hire.event_id]))[0].p;
+    const r = await w.run(admin, { command: 'employment.end', input: { person_id: bo, reason: 'redundancy', notice_given_on: plus(-60), last_day: today } });
+    const c = r.explanation!.checks.find((x) => x.name.startsWith('Qualifies for statutory redundancy pay'))!;
+    assert.equal(c.passed, true, JSON.stringify(r.explanation));
+  });
+
+  it('prefers the current job over a future one, and will not reinstate a job overlapping a later one', async () => {
+    const admin = await w.as(w.a, 'admin');
+    const hire = await w.run(admin, { command: 'employment.hire', dry_run: false, input: { display_name: 'Lou Later', work_email: 'lou@alpha.example', org_unit_id: w.a.units.team, title: 'Engineer', start_date: plus(-100) } });
+    const lou = (await w.db.query<{ p: string }>('select subject_person_id as p from event_log where id = $1', [hire.event_id]))[0].p;
+    await w.db.query(`insert into employment (tenant_id, person_id, org_unit_id, title, start_date) values ($1, $2, $3, 'Future Role', '2099-01-04')`, [w.a.tenant_id, lou, w.a.units.team]);
+    const end = await w.run(admin, { command: 'employment.end', dry_run: false, input: { person_id: lou, reason: 'resignation', last_day: plus(7) } });
+    assert.equal(end.mode, 'applied', JSON.stringify(end));
+    assert.match(end.explanation!.checks.find((c) => c.name === 'Employment is current')!.detail, /^Engineer/);
+    const u = await w.run(admin, { command: 'core.undo', input: { event_id: end.event_id } });
+    assert.equal(u.error?.code, 'IN_USE');
   });
 
   it('undoing the hire first means the leaving cannot be undone into a rescinded job', async () => {

@@ -90,7 +90,8 @@ export const endEmployment = defineCommand({
     // Redundancy pay and unfair dismissal look at service on the effective date of termination: the last day, pushed
     // out to the end of statutory notice when the employer gave less (ERA 1996 s.97(2), s.145(5)).
     const edt = giver === 'employer' && short ? addDays(given, statutory) : input.last_day;
-    const atEnd = service(e.start_date, edt > input.last_day ? edt : input.last_day);
+    // A period "ending with" that date counts the day itself (ERA s.211), so measure to the day after.
+    const atEnd = service(e.start_date, addDays(edt, 1));
     if (input.reason === 'redundancy') {
       const qualifies = atEnd.years >= 2;
       checks.push(check('Qualifies for statutory redundancy pay (information, not a refusal)', qualifies, qualifies ? `${atEnd.years} years' service at the end` : 'under two years\' service at the end'));
