@@ -44,7 +44,7 @@ grant update (status, closed_by, closed_note, closed_at) on task to app_user;
 
 -- Undo of an event cancels the open tasks it opened, including tasks assigned to other people (the update policy
 -- would hide those from the undoing person). Only for an event that has really been reversed in this tenant.
-create function app_cancel_tasks_of(reversed uuid) returns void language sql security definer set search_path = public as $$
+create function app_cancel_tasks_of(reversed uuid) returns void language sql security definer set search_path = public, pg_temp as $$
   update task set status = 'cancelled', closed_at = now(), closed_by = app_person_id(), closed_note = 'cancelled by undo'
    where tenant_id = app_tenant_id() and source_event_id = reversed and status = 'open'
      and exists (select 1 from event_log e where e.tenant_id = app_tenant_id() and e.reverses_event_id = reversed);
@@ -52,10 +52,15 @@ $$;
 revoke all on function app_cancel_tasks_of(uuid) from public;
 grant execute on function app_cancel_tasks_of(uuid) to app_user;
 
--- Whether an event has been undone, whoever undid it. A person may not see the undo event itself (event_log shows
--- only your own events), but must not be able to reopen a task whose source was withdrawn.
-create function app_event_reversed(ev uuid) returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from event_log e where e.tenant_id = app_tenant_id() and e.reverses_event_id = ev);
+-- Whether the event that opened a task has been undone, whoever undid it. The task's assignee may not see the undo
+-- event itself (event_log shows only your own events), but must not be able to reopen a task whose source was
+-- withdrawn. Answers only for a task the caller may see.
+create function app_task_source_reversed(t uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from task k join event_log e on e.tenant_id = k.tenant_id and e.reverses_event_id = k.source_event_id
+     where k.tenant_id = app_tenant_id() and k.id = t
+       and (k.assignee_person_id = app_person_id() or app_has_role('hr_admin'))
+  );
 $$;
-revoke all on function app_event_reversed(uuid) from public;
-grant execute on function app_event_reversed(uuid) to app_user;
+revoke all on function app_task_source_reversed(uuid) from public;
+grant execute on function app_task_source_reversed(uuid) to app_user;

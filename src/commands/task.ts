@@ -90,7 +90,7 @@ export const closeTask = defineCommand({
       const t = found(
         (await ctx.q.query<TaskRow & { source_undone: boolean }>(
           `select t.id, t.title, t.status,
-                  coalesce(app_event_reversed(t.source_event_id), false) as source_undone
+                  app_task_source_reversed(t.id) as source_undone
              from task t where t.id = $1`,
           [event.subject_id],
         ))[0],
@@ -111,7 +111,7 @@ export const closeTask = defineCommand({
       const rows = await ctx.q.query(
         `update task set status = 'open', closed_by = null, closed_note = null, closed_at = null
           where id = $1 and status in ('done', 'dismissed')
-            and not coalesce(app_event_reversed(source_event_id), false)
+            and not app_task_source_reversed(id)
           returning id`,
         [event.subject_id],
       );

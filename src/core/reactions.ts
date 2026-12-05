@@ -107,7 +107,7 @@ function codeOnly(sql: string): string | null {
       out += ' ';
     } else if (c === "'" || c === '"') {
       // E'...' strings may escape a quote with a backslash; standard ones double it.
-      const escapes = c === "'" && /[eE]$/.test(sql.slice(0, i)) && !/\w[eE]$/.test(sql.slice(0, i));
+      const escapes = c === "'" && /[eE]$/.test(sql.slice(0, i)) && !/[\w$\u0080-\uffff][eE]$/.test(sql.slice(0, i));
       let j = i + 1;
       for (;;) {
         if (j >= sql.length) return null;
@@ -120,7 +120,7 @@ function codeOnly(sql: string): string | null {
       }
       i = j + 1;
       out += c + c;
-    } else if (c === '$' && /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i)) && !/[\w$]$/.test(sql.slice(0, i))) {
+    } else if (c === '$' && /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i)) && !/[\w$\u0080-\uffff]$/.test(sql.slice(0, i))) {
       const tag = sql.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/)![0];
       const e = sql.indexOf(tag, i + tag.length);
       if (e < 0) return null;

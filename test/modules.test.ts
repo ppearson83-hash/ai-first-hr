@@ -230,6 +230,8 @@ describe('shared inbox and cross-module reactions', () => {
       'select * into temp scratch from task',
       "select pg_notify('c', 'x')",
       "select 'unclosed",
+      'select 1 as \u00e9$$; delete from task; select 1 as \u00e9$$',
+      "select 1 as \u00e9E'\\'; delete from task; select ''",
     ]) assert.ok(!isReadOnly(bad), bad);
   });
 
