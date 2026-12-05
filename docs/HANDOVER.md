@@ -26,7 +26,8 @@ invented.
 | Secret | `DEMO_PASSCODE` on the Worker | The owner set it. Without it, sign-in is switched off |
 
 The Worker applies migrations itself on the first request to each isolate (D-010), then creates Demo Co if it is
-missing. Through the connector, Emery Employee can really submit time off requests. Approving or declining, hiring,
+missing, when the `DEMO=1` variable is set (it is, in wrangler.jsonc). Through the connector, any demo person, for
+example Emery Employee, can really submit time off requests. Approving or declining, hiring,
 creating a team and undo are human only, so Claude can only preview them. Avery Admin has nobody above them, so a
 request from Avery that the rule does not approve is refused.
 
@@ -58,10 +59,12 @@ The owner's standing rules:
   table, writes only through commands, exact pinned dependencies at least two weeks old, and never editing an applied
   migration.
 
-**Migration numbers.** Core and platform use 0001 to 0099. 0005 is claimed by the shared task inbox, so the next core
-migration is 0006. Module lanes use 0100 to 0799, a range for each lane.
+**Migration numbers.** Today, CLAUDE.md's rule applies: the next number. Agreed for the platform PR (not merged yet):
+core and platform keep 0001 to 0099, with 0005 planned for the shared task inbox, and module lanes get 0100 to 0799, a
+range for each lane. That PR updates CLAUDE.md when it lands.
 
-**Demo people.** Keep Avery Admin, Morgan Manager and Emery Employee, at avery, morgan and emery@demo.example.
+**Demo people.** Keep Avery Admin, Morgan Manager and Emery Employee, at avery@demo.example, morgan@demo.example and
+emery@demo.example.
 Connector sign-in finds them by email. Every demo person gets an assistant agent.
 
 ## Lessons learned
@@ -74,7 +77,8 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 - JSON parameters must be cast as `$n::text::jsonb`, or postgres.js encodes them twice.
 - PGlite cannot load btree_gist, so overlapping leave is prevented with a row lock rather than an exclusion
   constraint.
-- Test files run in parallel on one server, so shared roles must tolerate being created at the same time. `after()`
+- Test files run in parallel on one Postgres server. Each file gets its own database, but roles are shared across the
+  server, so shared roles must tolerate being created at the same time. `after()`
   must close pools even when `before()` failed, or CI hangs until the job timeout.
 - GitHub Actions sometimes does not start on `pull_request`. Run `ci.yml` on the branch by hand.
 - The cloud sandbox cannot reach `*.workers.dev`, so check the live site from Chrome.
@@ -94,8 +98,9 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 ## The vision being built
 
 The owner wants Demo Co to cover every HR process in the Tenant Atlas process map, plus things Workday lacks. The
-map in Tenant Atlas (workday-data-map) is the reference for which processes exist. Copy the shape of the map, never
-Workday material.
+map in Tenant Atlas (workday-data-map) is the reference for which processes exist. Use it to see which processes an HR
+system needs. Name the processes in plain HR terms of our own, and never copy Workday's process names, descriptions
+or step lists.
 
 - **Shared platform contracts first.** One model for people, organisation and events. One inbox for tasks and
   approvals. One conversation surface, so a single assistant works across every feature. Shared rules and permissions,
