@@ -43,7 +43,7 @@ export const entities: Record<string, z.ZodObject> = {
     last_day: z.string().describe('Last day of employment (YYYY-MM-DD); the same as employment.end_date.'),
     statutory_notice_days: z.number().int().describe('UK statutory minimum notice that applied, in days.'),
     notice_short_days: z.number().int().describe('Days the notice given fell short of the statutory minimum; 0 if none.'),
-    note: z.string().nullable().describe('Note from HR.'),
+    note: z.string().nullable().describe('Note from HR; the leaver can see it.'),
     undone_at: n(ts('When the leaving was undone and the employment reinstated; empty while it stands')),
     created_at: ts('When recorded'),
   }).describe('Why and how an employment ended. Seen by the person and HR admins only.'),

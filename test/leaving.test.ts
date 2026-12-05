@@ -12,7 +12,8 @@ before(async () => {
 
 const today = new Date().toISOString().slice(0, 10);
 const plus = (n: number) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const minusYears = (n: number) => `${Number(today.slice(0, 4)) - n}${today.slice(4)}`;
+/** The same day n years ago; 29 February becomes 28 February. */
+const minusYears = (n: number) => `${Number(today.slice(0, 4)) - n}${today.slice(4) === '-02-29' ? '-02-28' : today.slice(4)}`;
 
 /** Hires someone who started the given number of years ago, and returns their person id. */
 async function veteran(name: string, years: number): Promise<string> {
@@ -27,6 +28,11 @@ describe('UK statutory minimum notice', () => {
     assert.deepEqual(service('2020-03-10', '2026-03-09'), { years: 5, month: true });
     assert.deepEqual(service('2020-03-10', '2026-03-10'), { years: 6, month: true });
     assert.deepEqual(service('2026-11-20', '2026-12-05'), { years: 0, month: false });
+    // Month ends and leap days.
+    assert.deepEqual(service('2026-01-31', '2026-02-28'), { years: 0, month: false });
+    assert.deepEqual(service('2026-01-31', '2026-03-01'), { years: 0, month: true });
+    assert.deepEqual(service('2024-02-29', '2026-02-28'), { years: 1, month: true });
+    assert.deepEqual(service('2024-02-29', '2026-03-01'), { years: 2, month: true });
   });
   it('one week from the employee; from the employer one week, then a week a year from two years, up to 12', () => {
     const s = (years: number) => ({ years, month: true });
@@ -104,8 +110,17 @@ describe('employment.end', () => {
     assert.equal(e.end_date, null);
     assert.equal(await w.count('employment_end', 'person_id = $1 and undone_at is null', [w.a.people.employee]), 0);
     // After undo, they can leave again on a new date.
-    const again = await w.run(admin, { command: 'employment.end', input: { person_id: w.a.people.employee, reason: 'resignation', last_day: plus(20) } });
-    assert.equal(again.mode, 'dry_run', JSON.stringify(again));
+    const again = await w.run(admin, { command: 'employment.end', dry_run: false, input: { person_id: w.a.people.employee, reason: 'resignation', last_day: plus(20) } });
+    assert.equal(again.mode, 'applied', JSON.stringify(again));
+    assert.equal(await w.count('employment_end', 'person_id = $1', [w.a.people.employee]), 2);
+    assert.equal(await w.count('employment_end', 'person_id = $1 and undone_at is null', [w.a.people.employee]), 1);
+    // Only HR writes the record, even directly.
+    await assert.rejects(w.db.transaction(async (q) => {
+      await q.query('set local role app_user');
+      await q.query(`select set_config('app.claims', $1, true)`, [JSON.stringify({ tenant_id: w.a.tenant_id, person_id: w.a.people.employee, roles: ['employee'] })]);
+      await q.query('update employment_end set undone_at = now() where person_id = $1', [w.a.people.employee]);
+    }));
+    await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: again.event_id } });
   });
 
   it('gross misconduct needs no notice; under a month of service needs none either', async () => {
@@ -114,5 +129,33 @@ describe('employment.end', () => {
     const r = await w.run(admin, { command: 'employment.end', input: { person_id: pid, reason: 'gross_misconduct', last_day: today } });
     assert.equal(r.explanation!.decision, 'Allowed', JSON.stringify(r));
     assert.ok(r.warnings!.some((x) => /unfair dismissal/.test(x)));
+    const hire = await w.run(admin, { command: 'employment.hire', dry_run: false, input: { display_name: 'Nell Newbie', work_email: 'nell@alpha.example', org_unit_id: w.a.units.team, title: 'Engineer', start_date: plus(-10) } });
+    const nell = (await w.db.query<{ p: string }>('select subject_person_id as p from event_log where id = $1', [hire.event_id]))[0].p;
+    const quick = await w.run(admin, { command: 'employment.end', input: { person_id: nell, reason: 'dismissal', last_day: today } });
+    assert.equal(quick.explanation!.decision, 'Allowed', JSON.stringify(quick));
+    assert.match(quick.explanation!.checks.find((c) => c.name.startsWith('Service'))!.detail, /under a month/);
+  });
+
+  it('redundancy pay is judged on service at the end, including statutory notice the employer did not give', async () => {
+    const admin = await w.as(w.a, 'admin');
+    // Two years less five days of service today: short notice pushes the effective end past the two-year mark.
+    const start = plus(-(2 * 365 + 1) + 5);
+    const hire = await w.run(admin, { command: 'employment.hire', dry_run: false, input: { display_name: 'Ray Redundant', work_email: 'ray@alpha.example', org_unit_id: w.a.units.team, title: 'Engineer', start_date: start } });
+    const ray = (await w.db.query<{ p: string }>('select subject_person_id as p from event_log where id = $1', [hire.event_id]))[0].p;
+    const r = await w.run(admin, { command: 'employment.end', input: { person_id: ray, reason: 'redundancy', last_day: today } });
+    const c = r.explanation!.checks.find((x) => x.name.startsWith('Qualifies for statutory redundancy pay'))!;
+    assert.equal(c.passed, true, JSON.stringify(r.explanation));
+  });
+
+  it('undoing the hire first means the leaving cannot be undone into a rescinded job', async () => {
+    const admin = await w.as(w.a, 'admin');
+    const hire = await w.run(admin, { command: 'employment.hire', dry_run: false, input: { display_name: 'Ula Undo', work_email: 'ula@alpha.example', org_unit_id: w.a.units.team, title: 'Engineer', start_date: plus(-40) } });
+    const ula = (await w.db.query<{ p: string }>('select subject_person_id as p from event_log where id = $1', [hire.event_id]))[0].p;
+    const end = await w.run(admin, { command: 'employment.end', dry_run: false, input: { person_id: ula, reason: 'resignation', last_day: plus(7) } });
+    assert.equal(end.mode, 'applied', JSON.stringify(end));
+    const uh = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: hire.event_id } });
+    assert.equal(uh.mode, 'applied', JSON.stringify(uh));
+    const ue = await w.run(admin, { command: 'core.undo', input: { event_id: end.event_id } });
+    assert.equal(ue.error?.code, 'RESCINDED');
   });
 });
