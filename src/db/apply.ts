@@ -14,6 +14,15 @@ export const MIGRATION_NAME = /^\d{4}_[a-z0-9_]+\.sql$/;
  * so two processes (or two Worker isolates) starting at once apply each file exactly once.
  */
 export async function applyMigrations(db: Db, files: Migration[]): Promise<string[]> {
+  // Fast path, one round trip: nothing to apply when every file is recorded with the same hash. Every Worker isolate
+  // runs this on its first request, and through Hyperdrive from a far region each round trip can cost 150 ms or more,
+  // so the locked path below (four round trips a file) must only run when there is something to do.
+  const shas = await Promise.all(files.map((f) => sha256Hex(f.sql)));
+  const applied = await db.query<{ name: string; sha256: string }>('select name, sha256 from schema_migration').catch(() => null);
+  if (applied) {
+    const known = new Map(applied.map((r) => [r.name, r.sha256]));
+    if (files.every((f, i) => known.get(f.name) === shas[i])) return [];
+  }
   await db.transaction(async (q) => {
     // Under the lock too: two processes creating the table at once on an empty database can collide otherwise.
     await q.query('select pg_advisory_xact_lock(7240001)');

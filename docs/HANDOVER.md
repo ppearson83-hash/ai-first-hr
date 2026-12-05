@@ -85,6 +85,11 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 - The OAuth consent cookie is `__Host-` and Secure, so scripts must send it by hand.
 - `wrangler dev` needs a password in the local Hyperdrive string, and the `ai` binding needs a login. Use a
   temporary config without AI for local end-to-end runs.
+- Every Worker isolate boots on its first request, and every database round trip goes through Hyperdrive from the
+  colo that took the request. Claude's connector calls arrive from far away, where 140 round trips (4 per migration
+  plus the demo set-up) outlasted the 25 s boot timeout, so the connector failed while the site worked from the UK.
+  Keep boot cheap: up-to-date migrations cost one read, and the demo set-up runs once per deployed version and day.
+  The Worker's logs (dashboard, Observability) show `at worker.js:<line>` for the boot timeout.
 
 ## Open work
 

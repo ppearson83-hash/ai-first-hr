@@ -23,10 +23,12 @@ interface Env {
   PUBLIC_URL: string;
   DEMO?: string;
   DEMO_PASSCODE?: string;
+  /** The deployed version (wrangler.jsonc version_metadata), so the demo set-up runs once per deploy, not per isolate. */
+  CF_VERSION_METADATA?: { id?: string };
 }
 
 const openDb = (env: Env): Db => createPostgresDb(env.HYPERDRIVE.connectionString);
-const prepare = (db: Db, env: Env) => ensureReady('hyperdrive', db, bundledMigrations, { demo: env.DEMO === '1' });
+const prepare = (db: Db, env: Env) => ensureReady('hyperdrive', db, bundledMigrations, { demo: env.DEMO === '1', version: env.CF_VERSION_METADATA?.id });
 
 const app = createApp((env) => openDb(env as Env), {
   prepare: (db, env) => prepare(db, env as Env),

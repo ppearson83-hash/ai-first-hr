@@ -21,14 +21,23 @@ export const BOOT_TIMEOUT_MS = 25_000;
  * when `demo` is on, creates the invented demo organisation if it does not exist yet. A failure is not cached, so
  * the next request tries again, and so is one that takes longer than BOOT_TIMEOUT_MS (if the first request is cancelled
  * its I/O never settles). Requests in the same isolate wait for the first one's work.
+ *
+ * `version` names the deployed code (the Worker's version id). With it, the demo set-up runs once per version and day
+ * across all isolates, not once per isolate: it is about a hundred round trips, which from a region far from the
+ * database outlasted BOOT_TIMEOUT_MS, so every request from there failed (Claude's connector among them). An isolate
+ * that finds its version already set up spends two round trips on the whole boot.
  */
-export function ensureReady(key: string, db: Db, migrations: Migration[], opts: { demo: boolean }): Promise<void> {
+export function ensureReady(key: string, db: Db, migrations: Migration[], opts: { demo: boolean; version?: string }): Promise<void> {
   let p = ready.get(key);
   if (!p) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const work = (async () => {
       await applyMigrations(db, migrations);
-      if (opts.demo) await ensureDemoTenant(db);
+      if (!opts.demo) return;
+      const mark = opts.version ? `${opts.version}@${new Date().toISOString().slice(0, 10)}` : undefined;
+      if (mark && (await demoSetUp(db)) === mark) return;
+      await ensureDemoTenant(db);
+      if (mark) await markDemoSetUp(db, mark);
     })();
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('database setup did not finish in time; the next request retries')), BOOT_TIMEOUT_MS);
@@ -38,6 +47,21 @@ export function ensureReady(key: string, db: Db, migrations: Migration[], opts: 
     ready.set(key, p);
   }
   return p;
+}
+
+/**
+ * Which code version last finished the demo set-up, kept as a row of schema_migration (owner-only, never reachable by
+ * the application role). Its name cannot be taken for a migration: migration names are NNNN_name.sql.
+ */
+const DEMO_MARK = 'demo set-up';
+async function demoSetUp(db: Db): Promise<string | undefined> {
+  const [row] = await db.query<{ sha256: string }>('select sha256 from schema_migration where name = $1', [DEMO_MARK]);
+  return row?.sha256;
+}
+async function markDemoSetUp(db: Db, mark: string): Promise<void> {
+  await db.query(
+    `insert into schema_migration (name, sha256) values ($1, $2) on conflict (name) do update set sha256 = excluded.sha256, applied_at = now()`,
+    [DEMO_MARK, mark]);
 }
 
 /** Creates the demo organisation once. Runs as the owner; two isolates racing is settled by the unique slug. */
