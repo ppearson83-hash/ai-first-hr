@@ -75,7 +75,7 @@ expect beyond it. The text here is our own; nothing is copied from Workday mater
 | Lane | Folder | Migrations | Builds | Depends on |
 |---|---|---|---|---|
 | People and organisation | `src/modules/people/` | 0100 to 0199 | personal data, job changes, positions, end employment, org changes | core only |
-| Hiring and journeys | `src/modules/hiring/` | 0200 to 0299 | recruiting through offer, offer to hire, onboarding and offboarding journeys | People's `employment.hired` event (exists) |
+| Hiring and journeys | `src/modules/hiring/` | 0200 to 0299 | recruiting through offer, offer to hire, onboarding and offboarding journeys | People's `employment.hired` and `employment.ended` (payload `last_day`) events |
 | Reward | `src/modules/reward/` | 0300 to 0399 | compensation, benefits, payroll export | core only |
 | Time and absence | `src/modules/time/` | 0400 to 0499 | leave plans, accrual, holidays, leave of absence, timesheets | core only; owns `leave.*` |
 | Growth | `src/modules/growth/` | 0500 to 0599 | goals, check-ins, reviews, 360 feedback, recognition, skills, learning, succession | core only |

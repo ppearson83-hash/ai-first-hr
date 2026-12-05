@@ -2,7 +2,7 @@
 // joiner; undoing the hire cancels them; HR admins shape the journey with commands that can be undone.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { UK_ONBOARDING } from '../src/modules/hiring/uk.ts';
+import { UK_OFFBOARDING, UK_ONBOARDING } from '../src/modules/hiring/uk.ts';
 import { ensureDemoOrg } from '../src/db/demo.ts';
 import { seedTenant } from '../src/db/seed.ts';
 import { registry } from '../src/registry.ts';
@@ -155,7 +155,7 @@ describe('onboarding journey', () => {
     const [rtw] = await w.db.query<{ assignee_person_id: string; detail: string }>(
       `select assignee_person_id, detail from task where about_person_id = $1 and title like 'Check their right to work%'`, [second.person_id]);
     assert.equal(rtw.assignee_person_id, w.a.people.admin);
-    assert.match(rtw.detail, /no longer a current HR admin/);
+    assert.match(rtw.detail, /not a current HR admin/);
     // Undo hands the HR steps back to Avery.
     const undo = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: set.event_id } });
     assert.equal(undo.ok, true, JSON.stringify(undo));
@@ -186,6 +186,62 @@ describe('onboarding journey', () => {
     await ensureDemoOrg(w.db, 'gamma', '2026-12-05');
     const show = await w.run(await w.as(d, 'employee'), { command: 'journey.show' });
     assert.match(show.summary!, /12 steps; HR steps go to Avery Admin/);
-    assert.equal(await w.count('journey_template', 'tenant_id = $1', [d.tenant_id]), 1);
+    assert.equal(await w.count('journey_template', 'tenant_id = $1', [d.tenant_id]), 2);
+    assert.match((await w.run(await w.as(d, 'employee'), { command: 'journey.show', input: { kind: 'offboarding' } })).summary!, /UK offboarding/);
+  });
+});
+
+describe('offboarding journey', () => {
+  const day = (n: number) => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+  it('refuses steps for a new joiner, and sets up the UK default', async () => {
+    const admin = await w.as(w.b, 'admin');
+    const bad = await w.run(admin, { command: 'journey.create', input: { kind: 'offboarding', steps: [{ title: 'Welcome them', assignee: 'new_joiner', due_offset_days: 0 }] } });
+    assert.equal(bad.error?.code, 'INVALID_INPUT');
+    const r = await w.run(admin, { command: 'journey.create', dry_run: false, input: { kind: 'offboarding' } });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match((await w.run(admin, { command: 'journey.show', input: { kind: 'offboarding' } })).summary!, new RegExp(`"UK offboarding": ${UK_OFFBOARDING.length} steps`));
+    const wrong = await w.run(admin, { command: 'journey.add_step', input: { kind: 'onboarding', title: 'x', assignee: 'leaver', due_offset_days: 0 } });
+    assert.equal(wrong.error?.code, 'INVALID_INPUT');
+  });
+
+  it('an ended employment opens dated tasks for HR, the manager and the leaver; undo cancels them', async () => {
+    const admin = await w.as(w.b, 'admin');
+    const last = day(40);
+    const end = await w.run(admin, {
+      command: 'employment.end', dry_run: false,
+      input: { person_id: w.b.people.employee, reason: 'resignation', last_day: last },
+    });
+    assert.equal(end.ok, true, JSON.stringify(end));
+    assert.ok(end.reactions?.includes('hiring.offboard_on_end'), JSON.stringify(end.reactions));
+    const tasks = await w.db.query<{ assignee_person_id: string; title: string; due_date: string }>(
+      `select assignee_person_id, title, due_date::text from task where source_event_id = $1`, [end.event_id]);
+    assert.equal(tasks.length, UK_OFFBOARDING.length);
+    const count = (who: string) => tasks.filter((t) => t.assignee_person_id === who).length;
+    assert.equal(count(w.b.people.admin), UK_OFFBOARDING.filter((s) => s.assignee === 'hr').length);
+    assert.equal(count(w.b.people.manager), UK_OFFBOARDING.filter((s) => s.assignee === 'manager').length);
+    assert.equal(count(w.b.people.employee), UK_OFFBOARDING.filter((s) => s.assignee === 'leaver').length);
+    const p45 = tasks.find((t) => t.title.startsWith('Give them their P45'))!;
+    assert.match(p45.title, /for Emery Employee$/);
+    const after = new Date(`${last}T00:00:00Z`); after.setUTCDate(after.getUTCDate() + 7);
+    assert.equal(p45.due_date, after.toISOString().slice(0, 10));
+    const prog = await w.run(admin, { command: 'journey.progress', input: { kind: 'offboarding', person_id: w.b.people.employee } });
+    assert.match(prog.summary!, new RegExp(`0 of ${UK_OFFBOARDING.length} offboarding steps done`));
+
+    const undo = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: end.event_id } });
+    assert.equal(undo.ok, true, JSON.stringify(undo));
+    assert.equal(await w.count('task', `source_event_id = $1 and status = 'cancelled'`, [end.event_id]), UK_OFFBOARDING.length);
+  });
+
+  it('a leaver recorded late gets only the HR steps; their own steps are skipped once they have gone', async () => {
+    const admin = await w.as(w.b, 'admin');
+    const end = await w.run(admin, {
+      command: 'employment.end', dry_run: false,
+      input: { person_id: w.b.people.employee, reason: 'resignation', last_day: day(-45), notice_given_on: day(-60) },
+    });
+    assert.equal(end.ok, true, JSON.stringify(end));
+    const tasks = await w.db.query<{ assignee_person_id: string }>(`select assignee_person_id from task where source_event_id = $1`, [end.event_id]);
+    assert.equal(tasks.length, UK_OFFBOARDING.filter((s) => s.assignee === 'hr').length);
+    assert.ok(tasks.every((t) => t.assignee_person_id === w.b.people.admin));
   });
 });
