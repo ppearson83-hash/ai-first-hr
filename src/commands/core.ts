@@ -115,10 +115,10 @@ export function coreCommands(getRegistry: GetRegistry) {
     title: 'Describe the system',
     description: 'Lists every command with its fields, tier, roles and undo, and every record type with its fields. Start here.',
     tier: 'query',
-    input: z.object({ module: z.string().optional().describe('Only this module, such as leave.') }),
+    input: z.object({ module: z.string().optional().describe('Only this module, such as time. Core commands are on every module.') }),
     async plan(_ctx, input) {
       const commands = [...getRegistry().values()]
-        .filter((c) => !input.module || c.module === input.module)
+        .filter((c) => !input.module || c.module === input.module || c.module === 'core')
         .map((c) => ({
           id: c.id, module: c.module, title: c.title, description: c.description, tier: c.tier, roles: c.roles ?? ['any'],
           undo: c.undo?.description ?? null, input: jsonSchemaOf(c.input),
@@ -143,7 +143,7 @@ export function coreCommands(getRegistry: GetRegistry) {
 
   const killSwitch = defineCommand({
     id: 'agent.set_kill_switch',
-    module: 'agent',
+    module: 'core',
     title: 'Switch an agent off or on',
     description: "Turns an agent's kill switch on (it can do nothing, not even preview) or off. The agent's owner or an HR admin may switch it off; once an HR admin has switched it off, only an HR admin may switch it on. Undo restores the previous state under the same rule.",
     tier: 'human_only',

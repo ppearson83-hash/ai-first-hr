@@ -53,7 +53,7 @@ interface RequestData {
 
 export const requestLeave = defineCommand({
   id: 'leave.request',
-  module: 'leave',
+  module: 'time',
   title: 'Request time off',
   description:
     'Asks for time off for the signed-in person from one of their leave plans, counted in working days (Monday to Friday). Rule LEAVE-AUTO approves a request inside the balance, short enough and not overlapping other leave; anything else goes to the manager with the reasons. An agent may submit after the person says go ahead. Undo cancels the request and gives back any days taken.',
@@ -188,7 +188,7 @@ async function giveBack(ctx: Ctx, r: LeaveRequestRow, note: string) {
 
 export const decideLeave = defineCommand({
   id: 'leave.decide',
-  module: 'leave',
+  module: 'time',
   title: 'Approve or decline time off',
   description:
     'The approver named on a pending request approves or declines it. Nobody decides their own request, and an agent may only preview a decision. Undo puts the request back to pending and gives back any days.',
@@ -260,7 +260,7 @@ export const decideLeave = defineCommand({
 
 export const leaveBalance = defineCommand({
   id: 'leave.balance',
-  module: 'leave',
+  module: 'time',
   title: 'See a leave balance',
   description: 'Shows the balance of each leave plan line by line for the signed-in person, or for anyone if you are an HR admin.',
   tier: 'query',

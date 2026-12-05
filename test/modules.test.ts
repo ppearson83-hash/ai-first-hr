@@ -7,7 +7,9 @@ import { createApp } from '../src/app.ts';
 import { MIGRATIONS_DIR } from '../src/db/migrate.ts';
 import { modules } from '../src/modules/index.ts';
 import { registry, surfaceOf } from '../src/registry.ts';
-import { registerReaction } from '../src/core/reactions.ts';
+import { isReadOnly, openTask, registerReaction } from '../src/core/reactions.ts';
+import { defineCommand } from '../src/core/command.ts';
+import { z } from 'zod';
 import { world, type World } from './helpers.ts';
 
 let w: World;
@@ -39,6 +41,31 @@ registerReaction({
     await r.read("update person set display_name = 'x'");
   },
 });
+
+// Test-only command that opens a task in apply, before its event exists, as a module command would.
+const nudge = defineCommand({
+  id: 'growth.test_nudge', module: 'growth', title: 'Test nudge', description: 'Opens a task for your manager (test only).',
+  tier: 'self_service', input: z.object({}),
+  async plan() {
+    return { summary: 'Nudge', changes: [], explanation: { summary: 'test', decision: 'Allowed', checks: [] }, data: null };
+  },
+  async apply(ctx) {
+    const [m] = await ctx.q.query<{ id: string }>(`select id from person where work_email like 'morgan@%'`);
+    await openTask(ctx.q, { assignee_person_id: m.id, module: 'growth', kind: 'test.nudge', title: 'Nudged' }, ctx.event_id);
+    return { event_type: 'growth.test_nudged', subject_type: 'person', subject_id: ctx.session.person_id };
+  },
+  undo: {
+    description: 'Nothing to reverse but the event.',
+    async plan() {
+      return { summary: 'Un-nudge', changes: [], explanation: { summary: 'test', decision: 'Allowed', checks: [] }, data: null };
+    },
+    async apply(_ctx, ev) {
+      return { event_type: 'growth.test_unnudged', subject_type: 'person', subject_id: ev.subject_id };
+    },
+  },
+});
+registry.set(nudge.id, nudge);
+surfaceOf.set(nudge.id, 'growth');
 
 async function mcp(path: string, token: string | null, body: unknown) {
   const res = await app.request(path, {
@@ -147,6 +174,63 @@ describe('shared inbox and cross-module reactions', () => {
     assert.equal(re.ok, true);
     const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]);
     assert.equal(status, 'done', 'a preview of the undo changes nothing');
+  });
+
+  it('a task closed before its source was undone cannot be reopened by undoing the close', async () => {
+    const emp = await w.as(w.a, 'employee');
+    const mgr = await w.as(w.a, 'manager');
+    const req = await w.run(emp, { command: 'leave.request', dry_run: false, input: { plan_code: 'PTO', start_date: '2027-08-02', end_date: '2027-08-11' } });
+    assert.equal(req.ok, true, JSON.stringify(req));
+    const task = ((await w.run(mgr, { command: 'task.mine' })).data as { tasks: { id: string }[] }).tasks[0];
+    const done = await w.run(mgr, { command: 'task.close', dry_run: false, input: { task_id: task.id } });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    const undoReq = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: req.event_id } });
+    assert.equal(undoReq.ok, true, JSON.stringify(undoReq));
+    const re = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: done.event_id } });
+    assert.equal(re.error?.code, 'CANCELLED', JSON.stringify(re));
+    const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]);
+    assert.equal(status, 'done');
+  });
+
+  it('a task a command opens in apply is linked to its event, and undoing the command cancels it', async () => {
+    const emp = await w.as(w.a, 'employee');
+    const r = await w.run(emp, { command: 'growth.test_nudge', dry_run: false, input: {} });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const [t] = await w.db.query<{ id: string; source_event_id: string; status: string }>(
+      `select id, source_event_id, status from task where kind = 'test.nudge'`);
+    assert.equal(t.source_event_id, r.event_id);
+    const undo = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: r.event_id } });
+    assert.equal(undo.ok, true, JSON.stringify(undo));
+    const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [t.id]);
+    assert.equal(status, 'cancelled');
+  });
+
+  it('the reaction read guard passes plain reads and refuses writes, locks, settings and several statements', () => {
+    for (const ok of [
+      'select 1',
+      "select id from event_log where event_type = 'goal.update'",
+      '-- find the approver\nselect approver_person_id from leave_request where id = $1',
+      'with x as (select 1) select * from x;',
+      'select updated_at, created_by, offset_days from t',
+    ]) assert.ok(isReadOnly(ok), ok);
+    for (const bad of [
+      "update person set display_name = 'x'",
+      "select set_config('app.claims', '{}', true)",
+      'select 1; reset role',
+      'select * from task for update',
+      'select * from task for share',
+      'select pg_advisory_lock(1)',
+      "select app_cancel_tasks_of('00000000-0000-0000-0000-000000000000')",
+      'with d as (delete from task returning id) select * from d',
+    ]) assert.ok(!isReadOnly(bad), bad);
+  });
+
+  it('describe filtered by a module lists that module\'s commands and the core ones', async () => {
+    const r = await w.run(await w.as(w.a, 'employee'), { command: 'core.describe', input: { module: 'time' } });
+    const ids = (r.data as { commands: { id: string; module: string }[] }).commands.map((c) => c.id);
+    assert.ok(ids.includes('leave.request') && ids.includes('core.describe') && ids.includes('task.mine'));
+    assert.ok(!ids.includes('org.create_unit'));
+    for (const [id, surface] of surfaceOf) assert.equal(registry.get(id)!.module, surface, `${id} module and surface differ`);
   });
 
   it('a reaction that tries to write is refused and the whole command rolls back', async () => {

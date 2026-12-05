@@ -22,7 +22,8 @@ create table task (
   unique (tenant_id, id),
   foreign key (tenant_id, assignee_person_id) references person (tenant_id, id),
   foreign key (tenant_id, about_person_id) references person (tenant_id, id),
-  foreign key (tenant_id, source_event_id) references event_log (tenant_id, id),
+  -- Checked at commit: a command opens tasks in apply, before its event is written, using the event id it will get.
+  foreign key (tenant_id, source_event_id) references event_log (tenant_id, id) deferrable initially deferred,
   foreign key (tenant_id, closed_by) references person (tenant_id, id),
   check ((status = 'open') = (closed_at is null))
 );

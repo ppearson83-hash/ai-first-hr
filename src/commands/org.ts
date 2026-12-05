@@ -5,7 +5,7 @@ import { resolveApprover } from './leave.ts';
 
 export const createUnit = defineCommand({
   id: 'org.create_unit',
-  module: 'org',
+  module: 'people',
   title: 'Create a team',
   description:
     'Creates a team under a parent team, with an optional manager who will approve leave for its members. HR admins only. Undo archives the team while it has nobody in it.',
@@ -103,7 +103,7 @@ export function suggestedPrompts(p: { hr_admin: boolean; manages: boolean; via_a
 
 export const overview = defineCommand({
   id: 'org.overview',
-  module: 'org',
+  module: 'core',
   title: "See what's in this organisation",
   description:
     "A tour for the signed-in person: who they are, the teams with their managers and people, the leave plans and rules, their own balance and requests, the requests waiting for them to decide, and things to try. Call it first when someone is new. Shows only what this person may see.",

@@ -22,6 +22,11 @@ export interface Ctx {
   session: Session;
   /** Today's date in the tenant (UTC for now), YYYY-MM-DD. */
   today: string;
+  /**
+   * The id the event of this call will get. A command that opens tasks in apply passes it as their source, so undoing
+   * the event cancels them (the foreign key is checked at commit, after the event is written).
+   */
+  event_id: string;
 }
 
 export interface Check {

@@ -47,8 +47,12 @@ export function registerReaction(r: Reaction) {
   reactions.push(r);
 }
 
-/** Opens a task. Used by commands (in apply) and by reactions. The id is made here so no read-back is needed. */
-export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string | null = null): Promise<string> {
+/**
+ * Opens a task. Reactions get it through ReactionCtx.openTask. A command opens tasks in apply with
+ * `openTask(ctx.q, spec, ctx.event_id)`, so that undoing its event cancels them. The id is made here so no read-back
+ * is needed.
+ */
+export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string | null): Promise<string> {
   const id = crypto.randomUUID();
   await q.query(
     `insert into task (id, assignee_person_id, about_person_id, module, kind, title, detail, action, source_event_id, due_date)
@@ -59,18 +63,48 @@ export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: st
   return id;
 }
 
-const READ_ONLY = /^\s*(select|with)\b/i;
+/**
+ * A guard rail for lane code, not a sandbox: reactions are reviewed code in this repository. Comments and quoted text
+ * are ignored, then a statement must be one select (or with ... select) with no writes, locks, settings or role
+ * changes. After each reaction the runner also checks that the role and claims are unchanged.
+ */
+export function isReadOnly(sql: string): boolean {
+  const bare = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/"(?:[^"]|"")*"/g, '""')
+    .replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, "''")
+    .trim()
+    .replace(/;\s*$/, '');
+  if (!/^(select|with)\b/i.test(bare)) return false;
+  if (bare.includes(';')) return false;
+  if (/\b(insert|update|delete|merge|truncate|copy|call|do|set|reset|lock|notify|listen|grant|revoke|create|alter|drop)\b/i.test(bare)) {
+    // "for update" / "for share" locks, and any write or setting keyword outside quoted text.
+    return false;
+  }
+  if (/\b(set_config|pg_advisory\w*|nextval|setval|dblink\w*|lo_\w+|app_cancel_tasks_of)\s*\(/i.test(bare)) return false;
+  if (/\bfor\s+(no\s+key\s+)?(share|key\s+share)\b/i.test(bare)) return false;
+  return true;
+}
+
+async function guardState(ctx: Ctx): Promise<string> {
+  const [r] = await ctx.q.query<{ s: string }>(`select current_user || '|' || coalesce(current_setting('app.claims', true), '') as s`);
+  return r.s;
+}
 
 /** Runs every reaction registered for the event's type. Called by the runner after the event is written. */
 export async function runReactions(ctx: Ctx, event: StoredEvent): Promise<string[]> {
   const ran: string[] = [];
-  for (const r of reactions) {
-    if (!r.on.includes(event.event_type)) continue;
+  const mine = reactions.filter((r) => r.on.includes(event.event_type));
+  if (!mine.length) return ran;
+  const before = await guardState(ctx);
+  for (const r of mine) {
     const rctx: ReactionCtx = {
       session: ctx.session,
       today: ctx.today,
       read: (sql, params) => {
-        if (!READ_ONLY.test(sql) || /\b(insert|update|delete|merge|truncate)\b/i.test(sql)) {
+        if (!isReadOnly(sql)) {
           throw new CommandError('REACTION_WRITE', `reaction ${r.id} may only read and open tasks`);
         }
         return ctx.q.query(sql, params);
@@ -78,6 +112,9 @@ export async function runReactions(ctx: Ctx, event: StoredEvent): Promise<string
       openTask: (spec) => openTask(ctx.q, spec, event.id),
     };
     await r.run(rctx, event);
+    if ((await guardState(ctx)) !== before) {
+      throw new CommandError('REACTION_WRITE', `reaction ${r.id} changed the session's role or claims`);
+    }
     ran.push(r.id);
   }
   return ran;
