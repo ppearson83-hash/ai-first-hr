@@ -94,9 +94,27 @@ describe('working patterns', () => {
     const thu = await w.run(emp, { command: 'leave.request', input: { plan_code: 'PTO', start_date: '2027-04-08', end_date: '2027-04-08' } });
     assert.equal(thu.error?.code, 'NO_WORKING_DAYS');
     assert.match(thu.error!.message, /mon, tue, wed/);
+    const mine = await w.run(emp, { command: 'core.undo', input: { event_id: set.event_id } });
+    assert.equal(mine.error?.code, 'FORBIDDEN', 'the person cannot undo HR\'s change to their own pattern');
     const u = await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: set.event_id } });
     assert.equal(u.mode, 'applied', JSON.stringify(u));
     assert.match((await w.run(emp, { command: 'leave.request', input: week })).summary!, /\(5 working days\)/);
+  });
+
+  it('undo refuses to wipe a later change; leaving out the calendar keeps the job\'s own', async () => {
+    const admin = await w.as(w.a, 'admin');
+    const who = w.a.people.manager;
+    const first = await w.run(admin, { command: 'work_pattern.set', dry_run: false, input: { person_id: who, weekdays: ['mon', 'tue', 'wed', 'thu'], calendar_code: 'UK_ENG_WALES' } });
+    assert.equal(first.mode, 'applied', JSON.stringify(first));
+    const second = await w.run(admin, { command: 'work_pattern.set', dry_run: false, input: { person_id: who, weekdays: ['mon', 'tue'] } });
+    assert.equal(second.mode, 'applied', JSON.stringify(second));
+    const [row] = await w.db.query<{ calendar_id: string | null }>('select calendar_id from work_pattern where tenant_id = $1 and employment_id = $2', [w.a.tenant_id, w.a.employments.manager]);
+    assert.ok(row.calendar_id, 'calendar kept');
+    const stale = await w.run(admin, { command: 'core.undo', input: { event_id: first.event_id } });
+    assert.equal(stale.error?.code, 'CONFLICT');
+    assert.equal((await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: second.event_id } })).mode, 'applied');
+    assert.equal((await w.run(admin, { command: 'core.undo', dry_run: false, input: { event_id: first.event_id } })).mode, 'applied');
+    assert.equal(await w.count('work_pattern', 'employment_id = $1', [w.a.employments.manager]), 0);
   });
 });
 
@@ -107,6 +125,7 @@ describe('UK statutory holiday', () => {
     assert.deepEqual(ukStatutoryDays(3), { full: 16.8, due: 16.8 });
     assert.deepEqual(ukStatutoryDays(5, 0.5), { full: 28, due: 14 });
     assert.deepEqual(ukStatutoryDays(3, 0.25), { full: 16.8, due: 4.5 });
+    assert.deepEqual(ukStatutoryDays(5, 23 / 56), { full: 28, due: 11.5 }, 'no rounding up from floating-point noise');
   });
 
   it('checks granted days plus bank holidays against the minimum, and shows the working', async () => {

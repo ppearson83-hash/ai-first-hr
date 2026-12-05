@@ -129,6 +129,6 @@ export async function loadCalendar(q: Queryable, src: CalendarSource, makeDefaul
  */
 export function ukStatutoryDays(daysPerWeek: number, fractionOfYear = 1): { full: number; due: number } {
   const full = Math.min(28, Math.round(5.6 * daysPerWeek * 100) / 100);
-  const due = Math.min(full, Math.ceil(full * fractionOfYear * 2) / 2);
+  const due = Math.min(full, Math.ceil(Math.round(full * fractionOfYear * 2 * 1e6) / 1e6) / 2);
   return { full, due };
 }

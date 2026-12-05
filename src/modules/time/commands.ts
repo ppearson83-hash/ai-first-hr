@@ -7,6 +7,11 @@ import { CALENDARS, WEEKDAYS, dayNames, eachDate, holidaysBetween, isoWeekday, l
 const HR = ['hr_admin'];
 const hrCheck = check('You are an HR admin', true, 'role hr_admin');
 
+/** core.undo does not re-check a command's roles, so each undo here does. */
+function requireHr(ctx: Ctx) {
+  if (!ctx.session.roles.includes('hr_admin')) throw new CommandError('FORBIDDEN', 'only an HR admin can undo this');
+}
+
 async function calendarByCode(ctx: Ctx, code?: string) {
   const [cal] = await ctx.q.query<{ id: string; code: string; name: string }>(
     `select id, code, name from holiday_calendar where ($1::text is null and is_default) or code = upper($1::text) limit 1`, [code ?? null]);
@@ -62,6 +67,7 @@ export const useCalendar = defineCommand({
   undo: {
     description: 'Removes the holidays this added, and the calendar too if this created it and no job uses it.',
     async plan(ctx, event) {
+      requireHr(ctx);
       const p = event.payload as { created: boolean; added: string[] };
       if (p.created) {
         const [used] = await ctx.q.query('select 1 from work_pattern where calendar_id = $1 limit 1', [event.subject_id]);
@@ -120,6 +126,7 @@ export const addHoliday = defineCommand({
   undo: {
     description: 'Removes the holiday.',
     async plan(ctx, event) {
+      requireHr(ctx);
       found((await ctx.q.query('select 1 from holiday where id = $1', [event.subject_id]))[0], 'holiday');
       return {
         summary: `Remove ${String(event.payload.name)} on ${String(event.payload.date)}`,
@@ -183,18 +190,22 @@ export const setWorkPattern = defineCommand({
     calendar_code: z.string().optional().describe('Holiday calendar for this job; leave out to use the default.'),
   }),
   async plan(ctx, input) {
-    const emp = await employmentOf(ctx, input.person_id, ctx.today, ctx.today);
+    const emp = await employmentOf(ctx, input.person_id, ctx.today, '9999-12-31');
     const days = [...new Set(input.weekdays.map((d) => WEEKDAYS.indexOf(d) + 1))].sort();
     const cal = input.calendar_code ? await calendarByCode(ctx, input.calendar_code) : null;
     const [before] = await ctx.q.query<{ weekdays: number[]; calendar_id: string | null }>(
       'select weekdays, calendar_id from work_pattern where employment_id = $1', [emp.id]);
     const current = await patternOf(ctx.q, emp.id);
+    const calendarId = cal ? cal.id : (before?.calendar_id ?? null);
     return {
       summary: `${emp.display_name} works ${dayNames(days)} (${days.length} day${days.length === 1 ? '' : 's'} a week)${cal ? ` on ${cal.name}` : ''}`,
-      changes: [{ entity: 'work_pattern', field: 'weekdays', before: dayNames(current.weekdays), after: dayNames(days), note: before ? undefined : 'was the default, Monday to Friday' }],
+      changes: [
+        { entity: 'work_pattern', field: 'weekdays', before: dayNames(current.weekdays), after: dayNames(days), note: before ? undefined : 'was the default, Monday to Friday' },
+        ...(cal ? [{ entity: 'work_pattern', field: 'calendar', before: current.calendar ?? 'none', after: cal.name }] : []),
+      ],
       warnings: [`Existing leave keeps its day counts; the yearly grant is not changed. See leave.entitlement for ${emp.display_name}'s statutory minimum.`],
-      explanation: { summary: 'An HR admin may set working patterns.', decision: 'Allowed', checks: [hrCheck, check('Has a current job', true, emp.display_name)] },
-      data: { employment_id: emp.id, weekdays: days, calendar_id: cal?.id ?? null, before: before ? { weekdays: before.weekdays.map(Number), calendar_id: before.calendar_id } : null },
+      explanation: { summary: 'An HR admin may set working patterns.', decision: 'Allowed', checks: [hrCheck, check('Has a current or future job', true, emp.display_name)] },
+      data: { employment_id: emp.id, weekdays: days, calendar_id: calendarId, before: before ? { weekdays: before.weekdays.map(Number), calendar_id: before.calendar_id } : null },
     };
   },
   async apply(ctx, input, plan) {
@@ -203,12 +214,18 @@ export const setWorkPattern = defineCommand({
       `insert into work_pattern (employment_id, weekdays, calendar_id) values ($1, $2::smallint[], $3)
        on conflict (tenant_id, employment_id) do update set weekdays = excluded.weekdays, calendar_id = excluded.calendar_id, updated_at = now()
        returning id`, [d.employment_id, d.weekdays, d.calendar_id]);
-    return { event_type: 'work_pattern.set', subject_type: 'work_pattern', subject_id: row.id, subject_person_id: input.person_id, payload: { weekdays: d.weekdays, before: d.before } };
+    return { event_type: 'work_pattern.set', subject_type: 'work_pattern', subject_id: row.id, subject_person_id: input.person_id, payload: { weekdays: d.weekdays, calendar_id: d.calendar_id, before: d.before } };
   },
   undo: {
     description: 'Puts back the pattern from before (or the default, Monday to Friday).',
     async plan(ctx, event) {
-      const row = found((await ctx.q.query<{ weekdays: number[] }>('select weekdays from work_pattern where id = $1', [event.subject_id]))[0], 'working pattern');
+      requireHr(ctx);
+      const row = found((await ctx.q.query<{ weekdays: number[]; calendar_id: string | null }>(
+        'select weekdays, calendar_id from work_pattern where id = $1 for update', [event.subject_id]))[0], 'working pattern');
+      const set = event.payload as { weekdays: number[]; calendar_id: string | null };
+      if (dayNames(row.weekdays.map(Number)) !== dayNames(set.weekdays) || row.calendar_id !== set.calendar_id) {
+        throw new CommandError('CONFLICT', 'the pattern was changed again since; undo the later change first');
+      }
       const before = event.payload.before as { weekdays: number[]; calendar_id: string | null } | null;
       return {
         summary: `Put back ${before ? dayNames(before.weekdays) : 'the default, Monday to Friday'}`,
@@ -234,7 +251,7 @@ export const entitlement = defineCommand({
   module: 'time',
   title: 'Check holiday entitlement (UK)',
   description:
-    'Works out a person\'s UK statutory minimum paid holiday for a leave year (5.6 weeks of the days they work, at most 28 days, pro rata if they joined or left during the year, rounded up to the nearest half day) and checks it against the days granted plus the bank holidays that fall on their working days. Shows the working line by line. For yourself, or anyone if you are an HR admin. The leave year runs January to December.',
+    'Works out a person\'s UK statutory minimum paid holiday for a leave year (5.6 weeks of the days they work, at most 28 days, pro rata if they joined or left during the year, rounded up to the nearest half day) and checks it against the days granted plus the bank holidays that fall on their working days. Granted days are the yearly grants on every leave plan (Demo Co has one, paid time off). Shows the working line by line. For yourself, or anyone if you are an HR admin. The leave year runs January to December.',
   tier: 'query',
   input: z.object({
     person_id: id('person; leave out for yourself').optional(),
