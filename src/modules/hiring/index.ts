@@ -2,6 +2,7 @@ import { defineModule } from '../module.ts';
 import type { Queryable } from '../../core/db.ts';
 import type { DemoContext } from '../module.ts';
 import { journeyCommands, onboardOnHire } from './journey.ts';
+import { hireOnAccept, offerCommands } from './offer.ts';
 import { UK_ONBOARDING } from './uk.ts';
 
 /** Gives Demo Co the UK onboarding journey, with Avery Admin as the HR contact. Once: a journey HR retired stays retired. */
@@ -31,7 +32,7 @@ export const hiring = defineModule({
   title: 'Hiring and journeys',
   summary: 'Requisitions, candidates, interviews and offers, then onboarding and offboarding journeys.',
   migrations: [200, 299],
-  commands: journeyCommands,
-  reactions: [onboardOnHire],
+  commands: [...offerCommands, ...journeyCommands],
+  reactions: [onboardOnHire, hireOnAccept],
   demoSeed,
 });
