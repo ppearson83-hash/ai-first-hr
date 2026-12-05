@@ -33,7 +33,7 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
 a{color:var(--accent)}a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
-code{font-family:ui-monospace,monospace;font-size:14px;word-break:break-all}
+code{font-family:ui-monospace,monospace;font-size:14px}.copy code{word-break:break-all}
 .skip{position:absolute;left:-999px;top:8px;z-index:20;background:var(--accent);color:var(--on-accent);padding:8px 12px;border-radius:6px}.skip:focus{left:8px}
 .top{position:sticky;top:0;z-index:10;height:var(--head);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 .top .in{max-width:72rem;height:100%;margin:0 auto;padding:0 16px;display:flex;align-items:center;gap:20px}
@@ -66,14 +66,16 @@ main>section:target>h2{color:var(--accent)}
  html{scroll-padding-top:calc(var(--head) + 64px)}
  .brand span{display:none}.top .in{gap:10px}
 }
-@media (max-width:480px){.brand{display:none}.menu a{padding:6px 8px}}`;
+@media (max-width:480px){.brand{display:none}.menu a{padding:6px 8px}}
+@media (max-width:360px){.menu a{padding:6px 5px;font-size:15px}.cta{padding:6px 10px}.top .in{gap:6px}}`;
 
 /** A whole page in the shared frame. */
 export function sitePage(o: SitePageOptions): string {
   const menu = SITE_PAGES.map((p) => `<li><a href="${p.path}"${p.path === o.current ? ' aria-current="page"' : ''}>${esc(p.label)}</a></li>`).join('');
   const toc = o.sections.map((s) => `<li><a href="#${esc(s.id)}">${esc(s.label)}</a></li>`).join('');
   const i = SITE_PAGES.findIndex((p) => p.path === o.current);
-  const next = SITE_PAGES[(i + 1) % SITE_PAGES.length];
+  const last = i === SITE_PAGES.length - 1;
+  const next = SITE_PAGES[last ? 0 : i + 1];
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(o.title)}</title>
 <style>${CSS}${o.css ?? ''}</style></head><body id="top">
@@ -85,8 +87,8 @@ export function sitePage(o: SitePageOptions): string {
 </div></header>
 <div class="wrap">
 <nav class="toc" aria-label="On this page"><b>On this page</b><ol>${toc}</ol></nav>
-<main id="content">
+<main id="content" tabindex="-1">
 ${o.body}
-<div class="next"><a href="#top">Back to top</a><a class="go" href="${next.path}"><small>Next</small><b>${esc(next.label)} →</b><small>${esc(next.blurb)}</small></a></div>
+<div class="next"><a href="#top">Back to top</a><a class="go" href="${next.path}"><small>${last ? 'Back to the start' : 'Next'}</small><b>${esc(next.label)} →</b><small>${esc(next.blurb)}</small></a></div>
 </main></div></body></html>`;
 }
