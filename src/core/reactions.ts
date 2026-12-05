@@ -48,11 +48,11 @@ export function registerReaction(r: Reaction) {
 }
 
 /**
- * Opens a task. Reactions get it through ReactionCtx.openTask. A command opens tasks in apply with
- * `openTask(ctx.q, spec, ctx.event_id)`, so that undoing its event cancels them. The id is made here so no read-back
- * is needed.
+ * Opens a task tied to the event that caused it. Commands don't call this: they return `tasks` on their EventSpec and
+ * the runner opens them after the event is written. Reactions call it through ReactionCtx. The id is made here so no
+ * read-back is needed (the assignee may be someone the caller cannot see tasks of).
  */
-export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string | null): Promise<string> {
+export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string): Promise<string> {
   const id = crypto.randomUUID();
   await q.query(
     `insert into task (id, assignee_person_id, about_person_id, module, kind, title, detail, action, source_event_id, due_date)

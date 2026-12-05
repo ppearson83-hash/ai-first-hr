@@ -4,7 +4,7 @@ import { pgCode, withClaims } from './db.ts';
 import type { CommandDef, Ctx, EventSpec, Explanation, Plan, Session, StoredEvent } from './command.ts';
 import { CommandError } from './command.ts';
 import { sha256Hex } from '../auth.ts';
-import { runReactions } from './reactions.ts';
+import { openTask, runReactions } from './reactions.ts';
 
 export interface RunRequest {
   command: string;
@@ -111,16 +111,15 @@ async function trace(db: Db, s: Session, req: RunRequest, res: RunResult, ms: nu
 }
 
 export async function writeEvent(q: Queryable, def: CommandDef, input: unknown, spec: EventSpec, explanation: Explanation,
-  extra: { rationale?: string; idempotency_key?: string; reverses_event_id?: string; command?: string; id?: string } = {}) {
+  extra: { rationale?: string; idempotency_key?: string; reverses_event_id?: string; command?: string } = {}) {
   const [ev] = await q.query<{ id: string; seq: number }>(
-    `insert into event_log (id, event_type, subject_type, subject_id, subject_person_id, command, input, payload, explanation,
+    `insert into event_log (event_type, subject_type, subject_id, subject_person_id, command, input, payload, explanation,
        rationale, reverses_event_id, idempotency_key)
-     values (coalesce($12::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9, $10, $11)
-     returning id, seq`,
+     values ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9, $10, $11) returning id, seq`,
     [
       spec.event_type, spec.subject_type, spec.subject_id, spec.subject_person_id ?? null, extra.command ?? def.id,
       JSON.stringify(input ?? {}), JSON.stringify(spec.payload ?? {}), JSON.stringify(explanation),
-      extra.rationale ?? null, extra.reverses_event_id ?? null, extra.idempotency_key ?? null, extra.id ?? null,
+      extra.rationale ?? null, extra.reverses_event_id ?? null, extra.idempotency_key ?? null,
     ],
   );
   await q.query(`insert into outbox (event_id, topic, payload) values ($1, $2, $3::text::jsonb)`, [
@@ -166,7 +165,7 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
 
   try {
     return await withClaims(db, claimsOf(s), async (q) => {
-      const ctx: Ctx = { q, session: s, today: today(), event_id: crypto.randomUUID() };
+      const ctx: Ctx = { q, session: s, today: today() };
       if (s.agent_id) {
         // Holds the agent row until commit: a kill switch set now waits for this call, and one set before it stops it.
         const [live] = await q.query('select 1 from agent where id = $1 and disabled_at is null for share', [s.agent_id]);
@@ -193,12 +192,13 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
 
       const spec = await def.apply!(ctx, parsed.data, plan);
       const ev = await writeEvent(q, def, parsed.data, spec, plan.explanation, {
-        rationale: req.rationale, idempotency_key: req.idempotency_key, id: ctx.event_id,
+        rationale: req.rationale, idempotency_key: req.idempotency_key,
         reverses_event_id: (spec.payload?.reverses_event_id as string | undefined) ?? undefined,
       });
       const reversed = (spec.payload?.reverses_event_id as string | undefined) ?? null;
       // An undo cancels the open tasks the original event opened, whoever they belong to.
       if (reversed) await q.query('select app_cancel_tasks_of($1)', [reversed]);
+      for (const t of spec.tasks ?? []) await openTask(q, t, ev.id);
       const reacted = await runReactions(ctx, {
         id: ev.id, seq: ev.seq, event_type: spec.event_type, subject_type: spec.subject_type, subject_id: spec.subject_id,
         subject_person_id: spec.subject_person_id ?? null, command: def.id, input: parsed.data as Record<string, unknown>,

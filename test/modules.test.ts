@@ -7,9 +7,7 @@ import { createApp } from '../src/app.ts';
 import { MIGRATIONS_DIR } from '../src/db/migrate.ts';
 import { modules } from '../src/modules/index.ts';
 import { registry, surfaceOf } from '../src/registry.ts';
-import { isReadOnly, openTask, registerReaction } from '../src/core/reactions.ts';
-import { defineCommand } from '../src/core/command.ts';
-import { z } from 'zod';
+import { isReadOnly, registerReaction } from '../src/core/reactions.ts';
 import { world, type World } from './helpers.ts';
 
 let w: World;
@@ -41,31 +39,6 @@ registerReaction({
     await r.read("update person set display_name = 'x'");
   },
 });
-
-// Test-only command that opens a task in apply, before its event exists, as a module command would.
-const nudge = defineCommand({
-  id: 'growth.test_nudge', module: 'growth', title: 'Test nudge', description: 'Opens a task for your manager (test only).',
-  tier: 'self_service', input: z.object({}),
-  async plan() {
-    return { summary: 'Nudge', changes: [], explanation: { summary: 'test', decision: 'Allowed', checks: [] }, data: null };
-  },
-  async apply(ctx) {
-    const [m] = await ctx.q.query<{ id: string }>(`select id from person where work_email like 'morgan@%'`);
-    await openTask(ctx.q, { assignee_person_id: m.id, module: 'growth', kind: 'test.nudge', title: 'Nudged' }, ctx.event_id);
-    return { event_type: 'growth.test_nudged', subject_type: 'person', subject_id: ctx.session.person_id };
-  },
-  undo: {
-    description: 'Nothing to reverse but the event.',
-    async plan() {
-      return { summary: 'Un-nudge', changes: [], explanation: { summary: 'test', decision: 'Allowed', checks: [] }, data: null };
-    },
-    async apply(_ctx, ev) {
-      return { event_type: 'growth.test_unnudged', subject_type: 'person', subject_id: ev.subject_id };
-    },
-  },
-});
-registry.set(nudge.id, nudge);
-surfaceOf.set(nudge.id, 'growth');
 
 async function mcp(path: string, token: string | null, body: unknown) {
   const res = await app.request(path, {
@@ -126,8 +99,11 @@ describe('per-module MCP surfaces, one runner', () => {
   });
 
   it('a call on a module surface writes the same audited event as the full surface', async () => {
-    const r = await mcp('/mcp/time', w.a.tokens.employee, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'leave_balance', arguments: {} } });
-    assert.equal(r.body.result.isError, false);
+    const r = await mcp('/mcp/time', w.a.tokens.employee, { jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'leave_request', arguments: { plan_code: 'PTO', start_date: '2027-09-06', end_date: '2027-09-07', dry_run: false } } });
+    assert.equal(r.body.result.isError, false, JSON.stringify(r.body));
+    const ev = r.body.result.structuredContent.event_id;
+    assert.equal(await w.count('event_log', "id = $1 and command = 'leave.request' and actor_person_id = $2", [ev, w.a.people.employee]), 1);
     const init = await mcp('/mcp/time', w.a.tokens.employee, { jsonrpc: '2.0', id: 2, method: 'initialize' });
     assert.equal(init.body.result.serverInfo.name, 'ai-first-hr/time');
   });
@@ -152,7 +128,8 @@ describe('shared inbox and cross-module reactions', () => {
     const steal = await w.run(emp, { command: 'task.close', dry_run: false, input: { task_id: tasks[0].id } });
     assert.equal(steal.error?.code, 'NOT_FOUND');
 
-    const undo = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: r.event_id } });
+    // The requester (not an HR admin, not the assignee) undoes: the manager's task is still cancelled.
+    const undo = await w.run(emp, { command: 'core.undo', dry_run: false, input: { event_id: r.event_id } });
     assert.equal(undo.ok, true, JSON.stringify(undo));
     const [t] = await w.db.query<{ status: string }>('select status from task where id = $1', [tasks[0].id]);
     assert.equal(t.status, 'cancelled');
@@ -172,38 +149,23 @@ describe('shared inbox and cross-module reactions', () => {
     assert.equal(again.error?.code, 'NOT_OPEN');
     const re = await w.run(mgr, { command: 'core.undo', input: { event_id: done.event_id } });
     assert.equal(re.ok, true);
-    const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]);
-    assert.equal(status, 'done', 'a preview of the undo changes nothing');
+    const status = async () => (await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]))[0].status;
+    assert.equal(await status(), 'done', 'a preview of the undo changes nothing');
+    const applied = await w.run(mgr, { command: 'core.undo', dry_run: false, input: { event_id: done.event_id } });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(await status(), 'open');
   });
 
-  it('a task closed before its source was undone cannot be reopened by undoing the close', async () => {
+  it('a task whose source was undone cannot be reopened by undoing its close', async () => {
     const emp = await w.as(w.a, 'employee');
     const mgr = await w.as(w.a, 'manager');
     const req = await w.run(emp, { command: 'leave.request', dry_run: false, input: { plan_code: 'PTO', start_date: '2027-08-02', end_date: '2027-08-11' } });
-    assert.equal(req.ok, true, JSON.stringify(req));
-    const task = ((await w.run(mgr, { command: 'task.mine' })).data as { tasks: { id: string }[] }).tasks[0];
-    const done = await w.run(mgr, { command: 'task.close', dry_run: false, input: { task_id: task.id } });
-    assert.equal(done.ok, true, JSON.stringify(done));
-    // Emery withdraws the request; Morgan cannot see that undo event, yet must not reopen the task.
-    const undoReq = await w.run(emp, { command: 'core.undo', dry_run: false, input: { event_id: req.event_id } });
-    assert.equal(undoReq.ok, true, JSON.stringify(undoReq));
-    const re = await w.run(mgr, { command: 'core.undo', dry_run: false, input: { event_id: done.event_id } });
-    assert.equal(re.error?.code, 'CANCELLED', JSON.stringify(re));
-    const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [task.id]);
-    assert.equal(status, 'done');
-  });
-
-  it('a task a command opens in apply is linked to its event, and undoing the command cancels it', async () => {
-    const emp = await w.as(w.a, 'employee');
-    const r = await w.run(emp, { command: 'growth.test_nudge', dry_run: false, input: {} });
-    assert.equal(r.ok, true, JSON.stringify(r));
-    const [t] = await w.db.query<{ id: string; source_event_id: string; status: string }>(
-      `select id, source_event_id, status from task where kind = 'test.nudge'`);
-    assert.equal(t.source_event_id, r.event_id);
-    const undo = await w.run(await w.as(w.a, 'admin'), { command: 'core.undo', dry_run: false, input: { event_id: r.event_id } });
-    assert.equal(undo.ok, true, JSON.stringify(undo));
-    const [{ status }] = await w.db.query<{ status: string }>('select status from task where id = $1', [t.id]);
-    assert.equal(status, 'cancelled');
+    const [task] = await w.db.query<{ id: string }>('select id from task where source_event_id = $1', [req.event_id]);
+    const close = await w.run(mgr, { command: 'task.close', dry_run: false, input: { task_id: task.id } });
+    const u = await w.run(emp, { command: 'core.undo', dry_run: false, input: { event_id: req.event_id } });
+    assert.equal(u.ok, true, JSON.stringify(u));
+    const re = await w.run(mgr, { command: 'core.undo', dry_run: false, input: { event_id: close.event_id } });
+    assert.equal(re.error?.code, 'SOURCE_UNDONE', JSON.stringify(re));
   });
 
   it('the reaction read guard passes plain reads and refuses writes, locks, settings and several statements', () => {

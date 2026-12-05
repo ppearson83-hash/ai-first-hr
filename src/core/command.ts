@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { Queryable } from './db.ts';
+import type { TaskSpec } from './reactions.ts';
 
 /**
  * Who may submit a command.
@@ -22,11 +23,6 @@ export interface Ctx {
   session: Session;
   /** Today's date in the tenant (UTC for now), YYYY-MM-DD. */
   today: string;
-  /**
-   * The id the event of this call will get. A command that opens tasks in apply passes it as their source, so undoing
-   * the event cancels them (the foreign key is checked at commit, after the event is written).
-   */
-  event_id: string;
 }
 
 export interface Check {
@@ -67,6 +63,8 @@ export interface EventSpec {
   subject_id: string;
   subject_person_id?: string | null;
   payload?: Record<string, unknown>;
+  /** Tasks to open in the shared inbox. The runner opens them after the event is written, so undo cancels them. */
+  tasks?: TaskSpec[];
 }
 
 export interface StoredEvent {

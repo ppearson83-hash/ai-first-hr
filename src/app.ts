@@ -65,7 +65,7 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
       }
     }
   });
-  // '/mcp/*' also matches '/mcp' in Hono; registering both would run the middleware twice.
+  // '/mcp/*' also matches the bare '/mcp' in Hono, so each path gets the middleware exactly once.
   app.use('/mcp/*', withDb);
   app.use('/api/*', withDb);
   app.use('/demo/*', withDb);
