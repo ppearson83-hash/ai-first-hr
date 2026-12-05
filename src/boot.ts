@@ -26,8 +26,17 @@ export const BOOT_TIMEOUT_MS = 25_000;
  * across all isolates, not once per isolate: it is about a hundred round trips, which from a region far from the
  * database outlasted BOOT_TIMEOUT_MS, so every request from there failed (Claude's connector among them). An isolate
  * that finds its version already set up spends two round trips on the whole boot.
+ *
+ * `background` takes the refresh off the request: when an earlier version or day already set the demo up, the request
+ * goes ahead and the refresh runs on its own connection (the Worker passes it to waitUntil). Only a database where the
+ * demo was never set up makes the request wait.
  */
-export function ensureReady(key: string, db: Db, migrations: Migration[], opts: { demo: boolean; version?: string }): Promise<void> {
+export function ensureReady(
+  key: string,
+  db: Db,
+  migrations: Migration[],
+  opts: { demo: boolean; version?: string; background?: (work: (db: Db) => Promise<void>) => void },
+): Promise<void> {
   let p = ready.get(key);
   if (!p) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,9 +44,14 @@ export function ensureReady(key: string, db: Db, migrations: Migration[], opts: 
       await applyMigrations(db, migrations);
       if (!opts.demo) return;
       const mark = opts.version ? `${opts.version}@${new Date().toISOString().slice(0, 10)}` : undefined;
-      if (mark && (await demoSetUp(db)) === mark) return;
-      await ensureDemoTenant(db);
-      if (mark) await markDemoSetUp(db, mark);
+      const done = mark ? await demoSetUp(db) : undefined;
+      if (mark && done === mark) return;
+      const setUp = async (q: Db) => {
+        await ensureDemoTenant(q);
+        if (mark) await markDemoSetUp(q, mark);
+      };
+      if (mark && done !== undefined && opts.background) return opts.background(setUp);
+      await setUp(db);
     })();
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('database setup did not finish in time; the next request retries')), BOOT_TIMEOUT_MS);

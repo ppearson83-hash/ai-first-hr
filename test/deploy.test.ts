@@ -65,9 +65,25 @@ describe('Worker boot', () => {
     trips = 0;
     await ensureReady('version-b', counted, files, { demo: true, version: 'b' });
     assert.ok(trips > 3, 'a new version sets up the demo again');
+    // With a background runner, a refresh of an existing demo does not hold the request: it is handed over instead.
+    const handed: Array<(db: Db) => Promise<void>> = [];
+    trips = 0;
+    await ensureReady('version-c', counted, files, { demo: true, version: 'c', background: (work) => handed.push(work) });
+    assert.equal(trips, 2);
+    assert.equal(handed.length, 1);
+    await handed[0](counted);
+    trips = 0;
+    await ensureReady('version-c, another isolate', counted, files, { demo: true, version: 'c', background: (work) => handed.push(work) });
+    assert.equal(trips, 2);
+    assert.equal(handed.length, 1, 'the refresh marked version c as set up');
     trips = 0;
     assert.deepEqual(await applyMigrations(counted, files), []);
     assert.equal(trips, 1);
+    // A file the database has not seen misses the fast path and is applied.
+    const extra = { name: '9999_boot_probe.sql', sql: 'create table boot_probe (id int);' };
+    assert.deepEqual(await applyMigrations(w.db, [...files, extra]), [extra.name]);
+    await w.db.exec('drop table boot_probe');
+    await w.db.query('delete from schema_migration where name = $1', [extra.name]);
   });
 
   it('creates the demo organisation once, however often it is asked', async () => {

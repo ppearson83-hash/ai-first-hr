@@ -25,7 +25,8 @@ export const surfaces = new Map<string, Surface>(modules.map((m) => [m.id, {
 
 export interface AppOptions {
   /** Runs before each request that touches the database (the Worker applies migrations here, once per isolate). */
-  prepare?: (db: Db, env: unknown) => Promise<void>;
+  /** ctx is the Worker's execution context, when there is one (for work that may finish after the response). */
+  prepare?: (db: Db, env: unknown, ctx?: unknown) => Promise<void>;
   /** Called after the response with the request's database handle (the Worker closes its per-request client). */
   release?: (db: Db) => Promise<void>;
   /** The deployment's demo passcode; demo sign-in is off without one. */
@@ -52,7 +53,15 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
     const db = getDb(c.env);
     c.set('db', db);
     try {
-      if (opts.prepare) await opts.prepare(db, c.env);
+      if (opts.prepare) {
+        let ctx: unknown;
+        try {
+          ctx = c.executionCtx;
+        } catch {
+          ctx = undefined; // no execution context outside the Worker
+        }
+        await opts.prepare(db, c.env, ctx);
+      }
       await next();
     } finally {
       if (opts.release) {

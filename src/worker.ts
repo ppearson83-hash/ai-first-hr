@@ -28,17 +28,30 @@ interface Env {
 }
 
 const openDb = (env: Env): Db => createPostgresDb(env.HYPERDRIVE.connectionString);
-const prepare = (db: Db, env: Env) => ensureReady('hyperdrive', db, bundledMigrations, { demo: env.DEMO === '1', version: env.CF_VERSION_METADATA?.id });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const prepare = (db: Db, env: Env, ctx?: any) =>
+  ensureReady('hyperdrive', db, bundledMigrations, {
+    demo: env.DEMO === '1',
+    version: env.CF_VERSION_METADATA?.id,
+    // A refresh of an existing demo runs after the response, on its own connection, so no request waits for it.
+    background: ctx
+      ? (work) => {
+          const own = openDb(env);
+          ctx.waitUntil(work(own).catch((e: unknown) => console.error('demo refresh failed', e)).finally(() => own.close()));
+        }
+      : undefined,
+  });
 
 const app = createApp((env) => openDb(env as Env), {
-  prepare: (db, env) => prepare(db, env as Env),
+  prepare: (db, env, ctx) => prepare(db, env as Env, ctx),
   release: (db) => db.close(),
   demoPasscode: (env) => (env as Env).DEMO_PASSCODE,
 });
 
 const plain = (msg: string, status = 400) => new Response(msg, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
-async function authorize(req: Request, env: Env): Promise<Response> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function authorize(req: Request, env: Env, ctx?: any): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
   try {
     if (req.method === 'GET') {
@@ -59,7 +72,7 @@ async function authorize(req: Request, env: Env): Promise<Response> {
     const persona = String(form.get('persona') ?? '');
     const db = openDb(env);
     try {
-      await prepare(db, env);
+      await prepare(db, env, ctx);
       const decision = await decideSignIn(db, env.DEMO_PASSCODE, form.get('passcode'), persona);
       // A wrong passcode shows the form again with the same one-time handle, which is only spent by approve or deny.
       if (!decision.ok) {
@@ -98,7 +111,7 @@ function provider(publicUrl: string) {
     apiHandler: { fetch: (req: Request, env: Env, ctx: any) => app.fetch(req, env, ctx) },
     defaultHandler: {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      fetch: (req: Request, env: Env, ctx: any) => (new URL(req.url).pathname === '/authorize' ? authorize(req, env) : app.fetch(req, env, ctx)),
+      fetch: (req: Request, env: Env, ctx: any) => (new URL(req.url).pathname === '/authorize' ? authorize(req, env, ctx) : app.fetch(req, env, ctx)),
     },
     authorizeEndpoint: '/authorize',
     tokenEndpoint: '/oauth/token',
