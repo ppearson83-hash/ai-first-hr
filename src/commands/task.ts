@@ -4,6 +4,7 @@ import { id } from '../schema/types.ts';
 
 interface TaskRow {
   id: string;
+  source_event_id?: string | null;
   assignee_person_id: string;
   title: string;
   status: string;
@@ -59,7 +60,7 @@ export const closeTask = defineCommand({
   }),
   async plan(ctx, input) {
     const t = found(
-      (await ctx.q.query<TaskRow>('select id, assignee_person_id, title, status from task where id = $1', [input.task_id]))[0],
+      (await ctx.q.query<TaskRow>('select id, assignee_person_id, title, status from task where id = $1 for update', [input.task_id]))[0],
       'task',
     );
     if (t.status !== 'open') throw new CommandError('NOT_OPEN', `the task is already ${t.status}`);
@@ -73,22 +74,28 @@ export const closeTask = defineCommand({
         decision: 'Allowed',
         checks: [check('Task is open', true, t.title), check(mine ? 'Task is yours' : 'You are an HR admin', true, mine ? 'assignee' : 'hr_admin')],
       },
-      data: null,
+      data: t.assignee_person_id,
     };
   },
-  async apply(ctx, input) {
-    await ctx.q.query(
-      `update task set status = $2, closed_by = $3, closed_note = $4, closed_at = now() where id = $1 and status = 'open'`,
+  async apply(ctx, input, plan) {
+    const done = await ctx.q.query(
+      `update task set status = $2, closed_by = $3, closed_note = $4, closed_at = now() where id = $1 and status = 'open' returning id`,
       [input.task_id, input.outcome, ctx.session.person_id, input.note ?? null],
     );
-    return { event_type: 'task.closed', subject_type: 'task', subject_id: input.task_id, payload: { outcome: input.outcome } };
+    if (!done.length) throw new CommandError('NOT_OPEN', 'the task was closed by someone else first');
+    // About the assignee, so they see in their feed when someone else (an HR admin) closed their task.
+    return { event_type: 'task.closed', subject_type: 'task', subject_id: input.task_id, subject_person_id: plan.data, payload: { outcome: input.outcome } };
   },
   undo: {
     description: 'Reopens the task, if it is still closed.',
     async plan(ctx, event) {
-      const t = found((await ctx.q.query<TaskRow>('select id, title, status from task where id = $1', [event.subject_id]))[0], 'task');
+      const t = found(
+        (await ctx.q.query<TaskRow & { source_undone: boolean }>(
+          `select id, title, status, app_task_source_undone(id) as source_undone from task where id = $1 for update`, [event.subject_id]))[0],
+        'task',
+      );
       if (t.status === 'open') throw new CommandError('ALREADY_UNDONE', 'the task is already open');
-      if (t.status === 'cancelled') throw new CommandError('CANCELLED', 'the task was cancelled by an undo of what opened it');
+      if (t.status === 'cancelled' || t.source_undone) throw new CommandError('SOURCE_UNDONE', 'what opened this task has been undone, so it stays closed');
       return {
         summary: `Reopen "${t.title}"`,
         changes: [{ entity: 'task', id: t.id, field: 'status', before: t.status, after: 'open' }],
@@ -96,9 +103,12 @@ export const closeTask = defineCommand({
         data: null,
       };
     },
-    async apply(_ctx, event) {
-      await _ctx.q.query(`update task set status = 'open', closed_by = null, closed_note = null, closed_at = null where id = $1`, [event.subject_id]);
-      return { event_type: 'task.reopened', subject_type: 'task', subject_id: event.subject_id };
+    async apply(ctx, event) {
+      const [row] = await ctx.q.query<{ assignee_person_id: string }>(
+        `update task set status = 'open', closed_by = null, closed_note = null, closed_at = null
+          where id = $1 and status in ('done', 'dismissed') returning assignee_person_id`, [event.subject_id]);
+      if (!row) throw new CommandError('ALREADY_UNDONE', 'the task is no longer closed');
+      return { event_type: 'task.reopened', subject_type: 'task', subject_id: event.subject_id, subject_person_id: row.assignee_person_id };
     },
   },
 });

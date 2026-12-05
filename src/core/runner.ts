@@ -4,7 +4,7 @@ import { pgCode, withClaims } from './db.ts';
 import type { CommandDef, Ctx, EventSpec, Explanation, Plan, Session, StoredEvent } from './command.ts';
 import { CommandError } from './command.ts';
 import { sha256Hex } from '../auth.ts';
-import { runReactions } from './reactions.ts';
+import { openTask, runReactions } from './reactions.ts';
 
 export interface RunRequest {
   command: string;
@@ -198,6 +198,7 @@ async function execute(db: Db, def: CommandDef, s: Session, req: RunRequest, dry
       const reversed = (spec.payload?.reverses_event_id as string | undefined) ?? null;
       // An undo cancels the open tasks the original event opened, whoever they belong to.
       if (reversed) await q.query('select app_cancel_tasks_of($1)', [reversed]);
+      for (const t of spec.tasks ?? []) await openTask(q, t, ev.id);
       const reacted = await runReactions(ctx, {
         id: ev.id, seq: ev.seq, event_type: spec.event_type, subject_type: spec.subject_type, subject_id: spec.subject_id,
         subject_person_id: spec.subject_person_id ?? null, command: def.id, input: parsed.data as Record<string, unknown>,

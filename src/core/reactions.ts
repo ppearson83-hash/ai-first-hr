@@ -47,8 +47,12 @@ export function registerReaction(r: Reaction) {
   reactions.push(r);
 }
 
-/** Opens a task. Used by commands (in apply) and by reactions. The id is made here so no read-back is needed. */
-export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string | null = null): Promise<string> {
+/**
+ * Opens a task tied to the event that caused it. Commands don't call this: they return `tasks` on their EventSpec and
+ * the runner opens them after the event is written. Reactions call it through ReactionCtx. The id is made here so no
+ * read-back is needed (the assignee may be someone the caller cannot see tasks of).
+ */
+export async function openTask(q: Queryable, spec: TaskSpec, source_event_id: string): Promise<string> {
   const id = crypto.randomUUID();
   await q.query(
     `insert into task (id, assignee_person_id, about_person_id, module, kind, title, detail, action, source_event_id, due_date)

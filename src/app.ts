@@ -65,7 +65,7 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
       }
     }
   });
-  app.use('/mcp', withDb);
+  // '/mcp/*' also matches the bare '/mcp' in Hono, so each path gets the middleware exactly once.
   app.use('/mcp/*', withDb);
   app.use('/api/*', withDb);
   app.use('/demo/*', withDb);
@@ -89,7 +89,6 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
     }
     await next();
   });
-  app.use('/mcp', authenticate);
   app.use('/mcp/*', authenticate);
   app.use('/api/*', authenticate);
 
@@ -117,8 +116,6 @@ export function createApp(getDb: (env: unknown) => Db, opts: AppOptions = {}) {
     }
     await next();
   });
-  app.use('/connector/mcp', withDb);
-  app.use('/connector/mcp', connectorAuth);
   app.use('/connector/mcp/*', withDb);
   app.use('/connector/mcp/*', connectorAuth);
 
