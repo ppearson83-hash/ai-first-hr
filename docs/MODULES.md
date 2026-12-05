@@ -25,7 +25,7 @@ same runner, so identity, approvals and audit are the same everywhere.
 | Rules as data | `rule` rows; a rule may only approve, a no goes to a named person with reasons. | `rule`, `src/core/rules.ts` |
 | One event log | Every applied command writes one event with its explanation; the outbox carries it out. | `event_log`, `outbox` |
 | Roles | `employee`, `hr_admin`, `recruiter`, `reward_admin`, `payroll_admin`, `learning_admin`, `people_analyst`. A manager is whoever a team names, never a role. | `src/schema/entities.ts` |
-| Demo data | `src/db/demo.ts` grows Demo Co (about 34 invented people in 9 teams); each module adds its own invented data with an idempotent `demoSeed`. | `src/db/demo.ts`, `ModuleDef.demoSeed` |
+| Demo data | `src/db/demo.ts` grows Demo Co (about 34 invented people in 10 teams); each module adds its own invented data with an idempotent `demoSeed`. | `src/db/demo.ts`, `ModuleDef.demoSeed` |
 
 Composing longer processes across modules (offer accepted, then hire, then onboarding, then a 90-day check-in) is
 the job of flows in the Assist lane: a flow is data, each step is an existing command run as a named person, and a

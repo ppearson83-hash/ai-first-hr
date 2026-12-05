@@ -8,7 +8,7 @@ interface HireData {
 
 export const hire = defineCommand({
   id: 'employment.hire',
-  module: 'employment',
+  module: 'people',
   title: 'Hire a person',
   description:
     'Adds a person and their employment in a team with a job title and start date, and grants each leave plan\'s yearly days. HR admins only; an agent may preview. Undo rescinds the hire while no leave has been taken.',

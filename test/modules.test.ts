@@ -7,7 +7,7 @@ import { createApp } from '../src/app.ts';
 import { MIGRATIONS_DIR } from '../src/db/migrate.ts';
 import { modules } from '../src/modules/index.ts';
 import { registry, surfaceOf } from '../src/registry.ts';
-import { registerReaction } from '../src/core/reactions.ts';
+import { isReadOnly, registerReaction } from '../src/core/reactions.ts';
 import { world, type World } from './helpers.ts';
 
 let w: World;
@@ -166,6 +166,45 @@ describe('shared inbox and cross-module reactions', () => {
     assert.equal(u.ok, true, JSON.stringify(u));
     const re = await w.run(mgr, { command: 'core.undo', dry_run: false, input: { event_id: close.event_id } });
     assert.equal(re.error?.code, 'SOURCE_UNDONE', JSON.stringify(re));
+  });
+
+  it('the reaction read guard passes plain reads and refuses writes, locks, settings and several statements', () => {
+    for (const ok of [
+      'select 1',
+      "select id from event_log where event_type = 'goal.update'",
+      '-- find the approver\nselect approver_person_id from leave_request where id = $1',
+      'with x as (select 1) select * from x;',
+      'select updated_at, created_by, offset_days from t',
+    ]) assert.ok(isReadOnly(ok), ok);
+    for (const bad of [
+      "update person set display_name = 'x'",
+      "select set_config('app.claims', '{}', true)",
+      'select 1; reset role',
+      'select * from task for update',
+      'select * from task for share',
+      'select pg_advisory_lock(1)',
+      "select app_cancel_tasks_of('00000000-0000-0000-0000-000000000000')",
+      'with d as (delete from task returning id) select * from d',
+      "select '--'; delete from task",
+      "select '/*'; delete from task; select '*/'",
+      "select $$'$$; delete from task; select $$'$$",
+      "select E'\\''; delete from task; select ''",
+      'select * into temp scratch from task',
+      "select pg_notify('c', 'x')",
+      "select 'unclosed",
+      'select 1 as \u00e9$$; delete from task; select 1 as \u00e9$$',
+      "select 1 as \u00e9E'\\'; delete from task; select ''",
+    ]) assert.ok(!isReadOnly(bad), bad);
+  });
+
+  it('describe filtered by a module lists that module\'s commands and the core ones', async () => {
+    const r = await w.run(await w.as(w.a, 'employee'), { command: 'core.describe', input: { module: 'time' } });
+    const ids = (r.data as { commands: { id: string; module: string }[] }).commands.map((c) => c.id);
+    assert.ok(ids.includes('leave.request') && ids.includes('core.describe') && ids.includes('task.mine'));
+    assert.ok(!ids.includes('org.create_unit'));
+    const bad = await w.run(await w.as(w.a, 'employee'), { command: 'core.describe', input: { module: 'leave' } });
+    assert.equal(bad.error?.code, 'UNKNOWN_MODULE');
+    for (const [id, surface] of surfaceOf) assert.equal(registry.get(id)!.module, surface, `${id} module and surface differ`);
   });
 
   it('a reaction that tries to write is refused and the whole command rolls back', async () => {
