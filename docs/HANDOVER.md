@@ -88,6 +88,9 @@ Connector sign-in finds them by email. Every demo person gets an assistant agent
 
 ## Open work
 
+Open PRs at handover: #7 (the platform for parallel lanes, below) and #2 (a label bot that merges reviewed PRs
+with the `automerge` label). Both came from other threads. Review each fresh before it merges.
+
 - **Platform for parallel lanes** (in flight in the "Expand AI-first HR across the process map" thread): a module
   plug-in folder (`src/modules/<lane>/`), registry, entities and migrations merged from modules, MCP for each module,
   a shared task inbox (`me.tasks`), event reactions across modules, wider roles, a larger invented Demo Co (about 34
